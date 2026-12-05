@@ -491,6 +491,51 @@ def device_configs_view(records: list[dict]) -> dict:
     return view
 
 
+# ────────────────────────────────────────────── per-node settings read-back
+#
+# `publish_setting` (`mqtt set-node`) writes a per-node setting to
+# `<prefix>/rooms/<node>/<key>/set` as a retained message — that is what the
+# node (any node, not just the addressed one) re-applies from the broker at
+# startup, for keys like `room`, `absorption` or `fix`. The settings/devices
+# families got their read-back twins in earlier releases; this folds the
+# third and last *writing* family, so `set-node` can be verified with the
+# broker alone — the exact scenario the MQTT route exists for. (The
+# remaining read side — status, telemetry, sightings, distances, presence,
+# companion locations — reads state the deployment produces, not state a
+# harness command writes.)
+
+
+def node_settings_view(records: list[dict]) -> dict:
+    """Fold per-node setting records into {node_id: {key: parsed value}}.
+
+    Input is `watch()` records from a `<prefix>/rooms/+/+/set` subscription —
+    the retained writes `publish_setting` produces — so the returned mapping
+    is what each node re-applies at startup. The node and key are the `*`
+    segments of the topic, so a record only counts when the topic literally
+    reads `<...>/rooms/<node>/<key>/set`: global settings
+    (`<prefix>/settings/<key>/set`), per-device configs
+    (`<prefix>/settings/<id>/config`), node status/telemetry and the
+    sighting/distance/presence families never misattribute a node or a key,
+    whatever collection they are folded with. Payloads go through
+    `parse_payload` — JSON where it parses, raw string otherwise, never
+    raises. Pure: folds records, does no I/O.
+    """
+    view: dict = {}
+    for rec in records or []:
+        if not isinstance(rec, dict):
+            continue
+        topic = str(rec.get("topic") or "")
+        parts = topic.split("/")
+        if len(parts) < 4 or parts[-1] != "set" or parts[-4] != "rooms":
+            continue
+        node_id, key = parts[-3], parts[-2]
+        if not node_id or not key:
+            continue
+        view.setdefault(node_id, {})[key] = parse_payload(rec.get("payload", ""))
+    return view
+    return view
+
+
 # ─────────────────────────────────────────────────── device presence
 #
 # ESPresense mirrors each tracked device's presence onto the broker at

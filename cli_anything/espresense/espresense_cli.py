@@ -2823,6 +2823,90 @@ def mqtt_devices(ctx, device_id, duration, prefix):
         click.echo(f"{k}: {json.dumps(view[k], default=str)}")
 
 
+@mqtt.command("node-settings")
+@click.option("--node", "node_id", default=None, help="Only this node id")
+@click.option("--reveal", is_flag=True, help="Do not redact secret values")
+@click.option(
+    "--duration",
+    default=2.0,
+    type=float,
+    help="Seconds to collect retained messages (default: 2)",
+)
+@click.option("--prefix", default=None, help="Topic prefix (default: espresense)")
+@click.pass_context
+def mqtt_node_settings(ctx, node_id, reveal, duration, prefix):
+    """Read the retained per-node settings straight off the broker.
+
+    `mqtt set-node` writes `espresense/rooms/<id>/<key>/set` as retained
+    messages — that is what the nodes re-apply from the broker at startup.
+    This command subscribes to `<prefix>/rooms/+/+/set` for --duration
+    seconds and reads every retained per-node setting back in one call, so
+    you can VERIFY a set-node push even when the companion REST API is
+    unreachable — the exact scenario the MQTT route exists for. This
+    completes the read-back family: `mqtt settings` folds the global
+    writes, `mqtt devices` the per-device configs, this one the per-node
+    writes, and none of the three folds can misattribute a record to
+    another family.
+
+    Payloads come back parsed (JSON as objects, scalar text as strings) via
+    the same parse as everywhere else. Secret-tasting keys are redacted by
+    default; `--reveal` opts out. Exits 1 when nothing is retained under
+    NODE, so it can gate a script:
+
+      mqtt set-node kitchen room Kitchen && \\
+        mqtt node-settings --node kitchen
+
+    Example:
+      mqtt node-settings
+      mqtt node-settings --node kitchen
+    """
+    p = prefix or ctx.obj.get("mqtt_topic_prefix", "espresense")
+    kw = _mqtt_args(ctx)
+    try:
+        records = mqtt_core.watch(topic_filter=f"{p}/rooms/+/+/set", duration=duration, **kw)
+    except mqtt_core.MqttError as exc:
+        _abort(str(exc))
+        return
+    view = mqtt_core.node_settings_view(mqtt_core.retained(records))
+
+    def _shown(key: str, value):
+        if reveal:
+            return value
+        if settings_core.is_secret(key):
+            return settings_core.REDACTED
+        if isinstance(value, dict):
+            return settings_core.redact(value)
+        return value
+
+    if node_id:
+        present = node_id in view
+        entry = {k: _shown(k, v) for k, v in (view.get(node_id) or {}).items()}
+        out = {"prefix": p, "node": node_id, "present": present, "settings": entry}
+        emit(ctx, out)
+        if not present:
+            sys.exit(1)
+        return
+    shown = {n: {k: _shown(k, v) for k, v in keys.items()} for n, keys in view.items()}
+    out = {
+        "prefix": p,
+        "count": len(shown),
+        "nodes": sorted(shown),
+        "node_settings": shown,
+    }
+    if ctx.obj.get("as_json"):
+        emit(ctx, out)
+        return
+    if not shown:
+        click.echo(
+            f"no node settings retained on {p}/rooms/+/+/set — nothing has been "
+            "set-node'd yet, or they were sent with --no-retain"
+        )
+        return
+    for n in sorted(shown):
+        for k in sorted(shown[n]):
+            click.echo(f"{n} {k}: {json.dumps(shown[n][k], default=str)}")
+
+
 @mqtt.command("presence")
 @click.option("--device", "device_id", default=None, help="Only this device id")
 @click.option(

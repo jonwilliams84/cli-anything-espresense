@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.18.0] — 2026-12-05
+
+- **New: `mqtt node-settings` — the retained read-back twin of `mqtt
+  set-node`.** The mqtt group's write commands each had a verify read-back:
+  `mqtt set-global` → `mqtt settings`, `mqtt set-device` → `mqtt devices`,
+  `mqtt set-node` → … nothing. `mqtt set-node` writes a per-node setting to
+  `espresense/rooms/<id>/<key>/set` as a *retained* message — room renames,
+  absorption / tx_ref_rssi / BLE tuning, any key the firmware's MQTT settings
+  handler accepts — and that retained message is exactly what a node
+  re-applies from the broker at startup. One command closes the loop:
+  - **`mqtt node-settings`** subscribes to `<prefix>/rooms/+/+/set` for
+    `--duration` seconds and folds every retained per-node setting into
+    `{node: {key: value}}`, payloads parsed (JSON blobs stay objects, scalars
+    coerce) via the same `parse_payload` as everywhere else. **`--node <id>`**
+    narrows the view and exits 1 while that node has no retained settings, so
+    it gates scripts exactly like `mqtt settings --key` / `mqtt devices
+    --device` do (`mqtt set-node kitchen room Kitchen && mqtt node-settings
+    --node kitchen`). `--prefix` and the `--reveal` redaction twin of
+    `mqtt settings` (secret-tasting keys masked; nested JSON blobs pass
+    through `settings.redact`) behave like the neighbouring commands.
+  - The fold is `core/mqtt.node_settings_view` and matches the literal
+    `<...>/rooms/<node>/<key>/set` shape, so a `settings/<key>/set` global
+    record, a `settings/<id>/config` device record, status/telemetry, and the
+    sighting / distance / presence families can never misattribute a node or
+    a key — whatever collection they are folded with. The three writing
+    families now coexist under one prefix each with a disjoint read-back,
+    and the pairing test pins that they never bleed.
+  - As with `mqtt settings` / `mqtt devices`, only **retained** messages
+    count: a live `mqtt set-node --no-retain` write is in-flight traffic,
+    not stored state, and never shows up in the read-back.
+  - Why it matters: the MQTT route exists so a degraded companion does not
+    blind you, and the per-node write family — the family whose readers are
+    the *nodes*, the only transport participants that can go offline for
+    hours on a firmware restart — was the one part of that story you could
+    write but not verify. Now every write half in the harness has its
+    broker-only read-back.
+  - Under the hood: `core/mqtt.py` grows `node_settings_view` alongside the
+    existing read-side folds. Unit-tested in `test_core.py`
+    (`TestNodeSettingsView`, including the three-family no-bleed pairing) and
+    E2E-tested in `test_full_e2e.py` (`TestMqttNodeSettingsE2E` against the
+    real CLI: `--help`, missing-broker abort, JSON fold, `--node` narrowing
+    and exit-1 gating, neighbour-family exclusion, human lines;
+    `TestMqttNodeReadbackWorkflow`: the same in-memory-broker write→verify
+    arc the global and per-device workflows already had — `set-node` →
+    `node-settings` / `mqtt get` verify, JSON round-trip, `--no-retain`
+    never becomes stored state, set-node vs set-global never bleed).
+
 ## [0.17.0] — 2026-11-25
 
 - **New: `mqtt presence` — "who is inside, and in which room", with the broker

@@ -2845,3 +2845,224 @@ class TestMqttPresenceWorkflow:
             r["family"] == "device_presence" and r["topic"].startswith("espresense/devices/")
             for r in topics_out["topics"]
         )
+
+
+# ── mqtt node-settings (v0.18.0) ─────────────────────────────────────────────
+
+NODE_SETTING_RECORDS = [
+    {
+        "topic": "espresense/rooms/kitchen/room/set",
+        "payload": "Kitchen",
+        "ts": 1.0,
+        "retain": True,
+    },
+    {
+        "topic": "espresense/rooms/kitchen/absorption/set",
+        "payload": "2",
+        "ts": 1.0,
+        "retain": True,
+    },
+    {
+        "topic": "espresense/rooms/office/device_tracker/set",
+        "payload": "true",
+        "ts": 1.0,
+        "retain": True,
+    },
+    # in-flight: fresh write, not yet the broker's state
+    {
+        "topic": "espresense/rooms/kitchen/room/set",
+        "payload": "renaming",
+        "ts": 9.0,
+        "retain": False,
+    },
+    # neighbour family: must never be attributed to a node setting
+    {
+        "topic": "espresense/settings/expiration/set",
+        "payload": "300",
+        "ts": 1.0,
+        "retain": True,
+    },
+    {
+        "topic": "espresense/rooms/kitchen/devices/apple:1:2",
+        "payload": "1.5",
+        "ts": 1.0,
+        "retain": True,
+    },
+]
+
+
+class TestMqttNodeSettingsE2E:
+    def _invoke(self, tmp_path, *args, as_json=True):
+        cfg = _cfg(tmp_path, json.dumps({"mqtt_host": "broker.local"}))
+        argv = ["--config", str(cfg)] + (["--json"] if as_json else []) + list(args)
+        return CliRunner().invoke(cli, argv)
+
+    @pytest.fixture()
+    def broker(self, monkeypatch):
+        def fake_watch(topic_filter, *, duration=None, **_):
+            return [
+                r
+                for r in NODE_SETTING_RECORDS
+                if r["retain"] and r["topic"].startswith("espresense/rooms/")
+            ]
+
+        monkeypatch.setattr("cli_anything.espresense.core.mqtt.watch", fake_watch)
+
+    def test_help_documents_the_readback(self, tmp_path):
+        res = CliRunner().invoke(cli, ["mqtt", "node-settings", "--help"])
+        assert res.exit_code == 0
+        assert "retained" in res.output
+
+    def test_missing_broker_aborts(self, tmp_path):
+        res = self._invoke(tmp_path, "mqtt", "node-settings")
+        assert res.exit_code != 0
+
+    def test_json_folds_all_nodes(self, tmp_path, broker):
+        out = json.loads(self._invoke(tmp_path, "mqtt", "node-settings").output)
+        assert out["count"] == 2
+        assert out["nodes"] == ["kitchen", "office"]
+        assert out["node_settings"]["kitchen"] == {"room": "Kitchen", "absorption": 2}
+        assert out["node_settings"]["office"] == {"device_tracker": True}
+
+    def test_node_narrowing_and_gate(self, tmp_path, broker):
+        out = json.loads(
+            self._invoke(tmp_path, "mqtt", "node-settings", "--node", "kitchen").output
+        )
+        assert out["present"] is True
+        assert out["settings"] == {"room": "Kitchen", "absorption": 2}
+        missing = self._invoke(tmp_path, "mqtt", "node-settings", "--node", "garage")
+        assert missing.exit_code == 1
+        assert json.loads(missing.output)["present"] is False
+
+    def test_neighbour_families_excluded(self, tmp_path, broker):
+        out = json.loads(self._invoke(tmp_path, "mqtt", "node-settings").output)
+        assert "expiration" not in out["node_settings"]
+        assert "apple:1:2" not in out["node_settings"]
+
+    def test_human_output_lists_settings_per_node(self, tmp_path, broker):
+        res = self._invoke(tmp_path, "mqtt", "node-settings", as_json=False)
+        assert res.exit_code == 0
+        assert 'kitchen room: "Kitchen"' in res.output
+        assert res.output.count("\n") >= 3
+
+
+class TestMqttNodeReadbackWorkflow:
+    """set-node → node-settings/get read-back over an in-memory broker.
+
+    The third retained write family gets the same no-network write→verify
+    arc the global and per-device families already had: `set-node` leaves a
+    retained record in the store, and the read commands see exactly what a
+    fresh subscriber would.
+    """
+
+    @pytest.fixture()
+    def broker(self, monkeypatch):
+        store: list[dict] = []
+
+        def fake_publish_setting(
+            host, node_id, key, value, *, prefix="espresense", retain=True, **_
+        ):
+            rec = {
+                "topic": f"{prefix}/rooms/{node_id}/{key}/set",
+                "payload": mqtt_core._stringify(value),
+                "ts": 1.0,
+                "retain": retain,
+            }
+            store.append(rec)
+            return {"topic": rec["topic"], "payload": rec["payload"], "rc": 0}
+
+        def mqtt_match(topic: str, topic_filter: str) -> bool:
+            t_parts, f_parts = topic.split("/"), topic_filter.split("/")
+            if f_parts and f_parts[-1] == "#":
+                return t_parts[: len(f_parts) - 1] == f_parts[:-1]
+            if len(t_parts) != len(f_parts):
+                return False
+            return all(f in ("+", t_p) for f, t_p in zip(f_parts, t_parts, strict=True))
+
+        def fake_publish_global(host, key, value, *, prefix="espresense", retain=True, **_):
+            rec = {
+                "topic": f"{prefix}/settings/{key}/set",
+                "payload": mqtt_core._stringify(value),
+                "ts": 1.0,
+                "retain": retain,
+            }
+            store.append(rec)
+            return {"topic": rec["topic"], "payload": rec["payload"], "rc": 0}
+
+        def fake_watch(topic_filter, *, duration=None, **_):
+            return [r for r in store if r["retain"] and mqtt_match(r["topic"], topic_filter)]
+
+        monkeypatch.setattr(
+            "cli_anything.espresense.espresense_cli.mqtt_core.publish_setting",
+            fake_publish_setting,
+        )
+        monkeypatch.setattr(
+            "cli_anything.espresense.espresense_cli.mqtt_core.publish_global_setting",
+            fake_publish_global,
+        )
+        monkeypatch.setattr("cli_anything.espresense.core.mqtt.watch", fake_watch)
+        return store
+
+    def _invoke(self, tmp_path, *args, as_json=True):
+        cfg = _cfg(tmp_path, json.dumps({"mqtt_host": "broker.local"}))
+        argv = ["--config", str(cfg)] + (["--json"] if as_json else []) + list(args)
+        return CliRunner().invoke(cli, argv)
+
+    def test_set_node_is_visible_in_node_settings(self, tmp_path, broker):
+        assert (
+            self._invoke(tmp_path, "mqtt", "set-node", "kitchen", "room", "Kitchen").exit_code == 0
+        )
+        out = json.loads(self._invoke(tmp_path, "mqtt", "node-settings").output)
+        assert out["node_settings"]["kitchen"]["room"] == "Kitchen"
+
+    def test_set_node_gate_passes_after_write(self, tmp_path, broker):
+        assert (
+            self._invoke(tmp_path, "mqtt", "set-node", "kitchen", "absorption", "2").exit_code == 0
+        )
+        res = self._invoke(tmp_path, "mqtt", "node-settings", "--node", "kitchen")
+        assert res.exit_code == 0
+        assert json.loads(res.output)["settings"]["absorption"] == 2
+
+    def test_json_object_setting_round_trips(self, tmp_path, broker):
+        assert (
+            self._invoke(
+                tmp_path,
+                "mqtt",
+                "set-node",
+                "kitchen",
+                "device_settings",
+                '{"apple:1:2": {"rssi@1m": -63}}',
+            ).exit_code
+            == 0
+        )
+        out = json.loads(self._invoke(tmp_path, "mqtt", "node-settings").output)
+        assert out["node_settings"]["kitchen"]["device_settings"] == {"apple:1:2": {"rssi@1m": -63}}
+
+    def test_get_readback_of_the_same_topic(self, tmp_path, broker):
+        assert self._invoke(tmp_path, "mqtt", "set-node", "kitchen", "fix", "true").exit_code == 0
+        res = self._invoke(tmp_path, "mqtt", "get", "espresense/rooms/kitchen/fix/set")
+        out = json.loads(res.output)
+        assert out["found"] is True
+        assert out["retained"] is True
+        assert out["payload"] is True
+
+    def test_families_do_not_bleed_in_the_store(self, tmp_path, broker):
+        assert (
+            self._invoke(tmp_path, "mqtt", "set-node", "kitchen", "room", "Kitchen").exit_code == 0
+        )
+        assert self._invoke(tmp_path, "mqtt", "set-global", "expiration", "300").exit_code == 0
+        nodes_out = json.loads(self._invoke(tmp_path, "mqtt", "node-settings").output)
+        settings_out = json.loads(self._invoke(tmp_path, "mqtt", "settings").output)
+        assert nodes_out["node_settings"] == {"kitchen": {"room": "Kitchen"}}
+        assert settings_out["settings"] == {"expiration": 300}
+
+    def test_no_retain_write_never_becomes_broker_state(self, tmp_path, broker):
+        assert self._invoke(tmp_path, "mqtt", "set-node", "kitchen", "room", "A").exit_code == 0
+        assert (
+            self._invoke(
+                tmp_path, "mqtt", "set-node", "kitchen", "room", "B", "--no-retain"
+            ).exit_code
+            == 0
+        )
+        out = json.loads(self._invoke(tmp_path, "mqtt", "node-settings").output)
+        assert out["node_settings"]["kitchen"]["room"] == "A"
