@@ -303,6 +303,32 @@ As with `mqtt settings`, only **retained** messages count — a live
 topic-shape fold (`.../settings/<id>/config`) means neighbouring
 `settings/<key>/set` records can never be misattributed to a device.
 
+The per-node write family gets the same bulk read-back: `mqtt node-settings`
+subscribes to `<prefix>/rooms/+/+/set` and returns every retained per-node
+setting in one call — the verify twin of `mqtt set-node` (room renames,
+absorption/tx_ref_rssi/BLE tuning that nodes re-apply from the broker at
+startup), for when the write landed and you want to gate on it with the
+companion REST API away. All three writing families now have reads that
+cannot misattribute each other's records:
+
+```bash
+# Every retained per-node setting, grouped by node
+cli-anything-espresense mqtt node-settings
+
+# Gate on one node's setting (exits 1 while it is absent)
+cli-anything-espresense mqtt set-node kitchen room Kitchen && \
+  cli-anything-espresense mqtt node-settings --node kitchen
+
+# Nested JSON payloads parse into objects; secret-tasting keys redacted
+# unless --reveal (as with `mqtt settings`)
+cli-anything-espresense mqtt node-settings --node kitchen --json
+```
+
+As with the other read-backs, only **retained** messages count, and the
+topic-shape fold (`.../rooms/<node>/<key>/set`) means global
+`settings/<key>/set`, device `settings/<id>/config`, status/telemetry and
+sighting records can never be misattributed to a node.
+
 ### Who is inside, and where — with the broker alone
 
 The presence mirror `<prefix>/devices/<device>` is what Home Assistant's

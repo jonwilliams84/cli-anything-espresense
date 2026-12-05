@@ -2640,3 +2640,96 @@ class TestPresenceRowsAndSnapshot:
             out = mqtt_core.presence_snapshot("broker.local")
         assert out["devices"]["d1"]["room"] == "Kitchen"
         assert out["topic_filter"] == "espresense/devices/+"
+
+
+# ── per-node settings read-back (v0.18.0) ────────────────────────────────────
+
+
+class TestNodeSettingsView:
+    """Folds <prefix>/rooms/+/+/set records into {node: {key: parsed value}}."""
+
+    def test_grouped_by_node_then_key_with_payload_parsing(self):
+        recs = [
+            {"topic": "espresense/rooms/kitchen/room/set", "payload": "Kitchen"},
+            {"topic": "espresense/rooms/kitchen/absorption/set", "payload": "2"},
+            {"topic": "espresense/rooms/office/fix/set", "payload": "false"},
+            {"topic": "home/rooms/desk/tx_ref_rssi/set", "payload": "-59"},
+        ]
+        view = mqtt_core.node_settings_view(recs)
+        assert view["kitchen"] == {"room": "Kitchen", "absorption": 2}
+        assert view["office"] == {"fix": False}
+        assert view["desk"] == {"tx_ref_rssi": -59}
+
+    def test_json_object_payload_parses(self):
+        recs = [
+            {
+                "topic": "espresense/rooms/kitchen/device_settings/set",
+                "payload": '{"apple:1005:9-12": {"rssi@1m": -63}}',
+            },
+        ]
+        view = mqtt_core.node_settings_view(recs)
+        assert view == {"kitchen": {"device_settings": {"apple:1005:9-12": {"rssi@1m": -63}}}}
+
+    def test_families_never_bleed(self):
+        recs = [
+            # global setting: wrong 3rd-from-last marker
+            {"topic": "espresense/settings/expiration/set", "payload": "300"},
+            # device config: ends config, not set
+            {"topic": "espresense/settings/apple:1:2/config", "payload": "{}"},
+            # status / telemetry: bare suffix
+            {"topic": "espresense/rooms/kitchen/status", "payload": "online"},
+            {"topic": "espresense/rooms/kitchen/telemetry", "payload": '{"count": 1}'},
+            # sighting: <room>/devices/<id> under rooms
+            {"topic": "espresense/rooms/kitchen/devices/apple:1:2", "payload": "1.5"},
+            # raw distance + presence under devices
+            {"topic": "espresense/devices/apple:1:2/kitchen", "payload": "1.5"},
+            {"topic": "espresense/devices/apple:1:2", "payload": "Kitchen"},
+            # companion mirror
+            {"topic": "espresense/companion/apple:1:2", "payload": "{}"},
+            {"topic": "espresense/rooms/kitchen/room/set", "payload": "Kitchen"},
+        ]
+        view = mqtt_core.node_settings_view(recs)
+        assert view == {"kitchen": {"room": "Kitchen"}}
+        # and folding the same collection into the sibling views never
+        # leaks the node-setting record
+        assert mqtt_core.settings_view(recs) == {"expiration": 300}
+        assert mqtt_core.device_configs_view(recs) == {"apple:1:2": {}}
+        assert mqtt_core.presence_view(recs, prefix="espresense") != {}
+
+    def test_malformed_topic_ignored(self):
+        assert mqtt_core.node_settings_view([{"topic": "set", "payload": "1"}]) == {}
+        assert mqtt_core.node_settings_view([{"topic": "rooms//  /set", "payload": "1"}]) == {}
+
+    def test_junk_and_empty(self):
+        assert mqtt_core.node_settings_view(None) == {}
+        assert mqtt_core.node_settings_view([]) == {}
+        assert mqtt_core.node_settings_view([None, "x", 5]) == {}
+
+    def test_empty_node_or_key_segment_ignored(self):
+        assert mqtt_core.node_settings_view([{"topic": "x/rooms//set", "payload": "1"}]) == {}
+
+    def test_composes_with_retained(self):
+        recs = [
+            {"topic": "espresense/rooms/kitchen/room/set", "payload": "old", "retain": False},
+            {"topic": "espresense/rooms/kitchen/room/set", "payload": "Kitchen", "retain": True},
+        ]
+        view = mqtt_core.node_settings_view(mqtt_core.retained(recs))
+        assert view == {"kitchen": {"room": "Kitchen"}}
+
+    def test_composes_with_latest_by_topic(self):
+        recs = [
+            {
+                "topic": "espresense/rooms/kitchen/room/set",
+                "payload": "v1",
+                "retain": True,
+                "ts": 1,
+            },
+            {
+                "topic": "espresense/rooms/kitchen/room/set",
+                "payload": "v2",
+                "retain": True,
+                "ts": 2,
+            },
+        ]
+        view = mqtt_core.node_settings_view(mqtt_core.latest_by_topic(recs).values())
+        assert view == {"kitchen": {"room": "v2"}}
