@@ -3066,3 +3066,227 @@ class TestMqttNodeReadbackWorkflow:
         )
         out = json.loads(self._invoke(tmp_path, "mqtt", "node-settings").output)
         assert out["node_settings"]["kitchen"]["room"] == "A"
+
+
+# ── external connectors (companion /api/connectors) ─────────────────────────
+
+
+class TestConnectorsE2E:
+    """`connectors list / types / show / set` against a mocked companion."""
+
+    CONFIGURED = [
+        {"type": "mqtt", "enabled": True, "description": "MQTT bridge", "rooms": ["kitchen"]},
+        {"type": "esphome", "enabled": False, "description": "ESPHome export"},
+    ]
+
+    def _client(self):
+        client = MagicMock()
+        client.get.return_value = self.CONFIGURED
+        return client
+
+    def _invoke(self, tmp_path, *args, client=None):
+        cfg = _cfg(tmp_path)
+        if client is None:
+            client = MagicMock()
+            client.get.return_value = self.CONFIGURED
+        with patch("cli_anything.espresense.espresense_cli.make_client", return_value=client):
+            return CliRunner().invoke(cli, ["--config", str(cfg), *args])
+
+    def test_help(self):
+        assert CliRunner().invoke(cli, ["connectors", "--help"]).exit_code == 0
+        for cmd in ("list", "types", "show", "set"):
+            assert CliRunner().invoke(cli, ["connectors", cmd, "--help"]).exit_code == 0
+
+    def test_help_names_the_two_set_shapes(self):
+        out = CliRunner().invoke(cli, ["connectors", "set", "--help"]).output
+        assert "--enable" in out
+        assert "--disable" in out
+        assert "--description" in out
+        assert "--set" in out
+        assert "--dry-run" in out
+
+    def test_list_json_reports_configured_types(self, tmp_path):
+        out = json.loads(self._invoke(tmp_path, "--json", "connectors", "list").output)
+        assert out == [
+            {"type": "mqtt", "enabled": True, "description": "MQTT bridge"},
+            {"type": "esphome", "enabled": False, "description": "ESPHome export"},
+        ]
+
+    def test_list_human_renders_table(self, tmp_path):
+        out = self._invoke(tmp_path, "connectors", "list").output
+        assert "mqtt" in out
+        assert "MQTT bridge" in out
+
+    def test_list_empty_is_reported_not_tableless(self, tmp_path):
+        client = MagicMock()
+        client.get.return_value = []
+        result = self._invoke(tmp_path, "--json", "connectors", "list", client=client)
+        assert result.exit_code == 0
+        out = json.loads(result.output)
+        assert out == {"connectors": 0, "note": "no connectors configured on the companion"}
+
+    def test_types_lists_the_shipped_catalog(self, tmp_path):
+        out = json.loads(self._invoke(tmp_path, "--json", "connectors", "types").output)
+        assert {"mqtt", "esphome", "espalexa"} <= {entry["type"] for entry in out}
+
+    def test_show_json_returns_full_settings(self, tmp_path):
+        out = json.loads(self._invoke(tmp_path, "--json", "connectors", "show", "mqtt").output)
+        assert out["rooms"] == ["kitchen"]
+        assert out["enabled"] is True
+
+    def test_show_absent_exits_1(self, tmp_path):
+        result = self._invoke(tmp_path, "--json", "connectors", "show", "espalexa")
+        assert result.exit_code == 1
+        assert "is not configured" in result.output
+
+    def test_set_disable_patches_the_current_settings(self, tmp_path):
+        client = self._client()
+        result = self._invoke(
+            tmp_path, "--json", "connectors", "set", "mqtt", "--disable", client=client
+        )
+        assert result.exit_code == 0
+        out = json.loads(result.output)
+        assert out["mode"] == "patch"
+        assert out["applied"]["enabled"] is False
+        # the sub-key the patch never mentions survives the merge
+        assert out["applied"]["rooms"] == ["kitchen"]
+        client.put.assert_called_once_with("/api/connectors/mqtt", json=out["applied"])
+
+    def test_set_dry_run_puts_nothing_but_reports(self, tmp_path):
+        client = self._client()
+        result = self._invoke(
+            tmp_path, "--json", "connectors", "set", "mqtt", "--disable", "--dry-run", client=client
+        )
+        assert result.exit_code == 0
+        out = json.loads(result.output)
+        assert out["dry_run"] is True
+        client.put.assert_not_called()
+
+    def test_set_set_pairs_are_coerced_like_settings(self, tmp_path):
+        client = self._client()
+        result = self._invoke(
+            tmp_path, "--json", "connectors", "set", "mqtt", "--set", "interval=30", client=client
+        )
+        assert result.exit_code == 0
+        payload = json.loads(result.output)["applied"]
+        assert payload["interval"] == 30
+
+    def test_set_full_json_payload_replaces_without_getting(self, tmp_path):
+        client = self._client()
+        result = self._invoke(
+            tmp_path, "--json", "connectors", "set", "espalexa", '{"enabled": true}', client=client
+        )
+        assert result.exit_code == 0
+        out = json.loads(result.output)
+        assert out["mode"] == "replace"
+        assert out["applied"] == {"enabled": True}
+        client.get.assert_not_called()
+        client.put.assert_called_once_with("/api/connectors/espalexa", json={"enabled": True})
+
+    def test_set_rejects_non_object_payload(self, tmp_path):
+        result = self._invoke(tmp_path, "--json", "connectors", "set", "mqtt", "[1,2]")
+        assert result.exit_code == 1
+        assert "JSON object" in result.output
+
+    def test_set_rejects_broken_json_payload(self, tmp_path):
+        result = self._invoke(tmp_path, "--json", "connectors", "set", "mqtt", "{oops")
+        assert result.exit_code == 1
+        assert "not valid JSON" in result.output
+
+    def test_set_enable_and_disable_are_exclusive(self, tmp_path):
+        result = self._invoke(tmp_path, "connectors", "set", "mqtt", "--enable", "--disable")
+        assert result.exit_code == 1
+        assert "mutually exclusive" in result.output
+
+    def test_set_without_any_change_refuses(self, tmp_path):
+        result = self._invoke(tmp_path, "connectors", "set", "mqtt")
+        assert result.exit_code == 1
+        assert "nothing to apply" in result.output
+
+    def test_set_set_pair_without_equals_refuses(self, tmp_path):
+        result = self._invoke(tmp_path, "connectors", "set", "mqtt", "--set", "justakey")
+        assert result.exit_code == 1
+        assert "KEY=VALUE" in result.output
+
+    def test_set_set_pair_with_empty_key_refuses(self, tmp_path):
+        result = self._invoke(tmp_path, "connectors", "set", "mqtt", "--set", "=12")
+        assert result.exit_code == 1
+        assert "non-empty" in result.output
+
+    def test_patch_into_unconfigured_connector_is_refused(self, tmp_path):
+        result = self._invoke(tmp_path, "connectors", "set", "espalexa", "--disable")
+        assert result.exit_code == 1
+        assert "full JSON payload" in result.output
+
+    def test_companion_unreachable_fails_cleanly(self, tmp_path):
+        from cli_anything.espresense.utils.companion_client import CompanionError
+
+        client = MagicMock()
+        client.get.side_effect = CompanionError("connection refused")
+        result = self._invoke(tmp_path, "connectors", "list", client=client)
+        assert result.exit_code == 1
+        assert "error:" in result.output
+        assert "connection refused" in result.output
+
+
+class TestConnectorsWorkflow:
+    """Audit → tune → verify arc an agent would actually run."""
+
+    def _invoke(self, tmp_path, *args, client):
+        cfg = _cfg(tmp_path)
+        with patch("cli_anything.espresense.espresense_cli.make_client", return_value=client):
+            return CliRunner().invoke(cli, ["--config", str(cfg), *args])
+
+    def test_dry_run_then_apply_then_verify(self, tmp_path):
+        client = MagicMock()
+        client.get.return_value = [{"type": "mqtt", "enabled": True, "description": "MQTT bridge"}]
+
+        # 1. inspect what is configured
+        out = json.loads(
+            self._invoke(tmp_path, "--json", "connectors", "list", client=client).output
+        )
+        assert out[0]["type"] == "mqtt"
+
+        # 2. dry-run the disable, then apply it for real
+        dry = self._invoke(
+            tmp_path, "--json", "connectors", "set", "mqtt", "--disable", "--dry-run", client=client
+        )
+        assert dry.exit_code == 0
+        client.put.assert_not_called()
+        applied = json.loads(dry.output)["applied"]
+
+        real = self._invoke(
+            tmp_path, "--json", "connectors", "set", "mqtt", "--disable", client=client
+        )
+        assert real.exit_code == 0
+        assert json.loads(real.output)["applied"] == applied
+        client.put.assert_called_once_with("/api/connectors/mqtt", json=applied)
+
+        # 3. the PUT payload is exactly what the connector keeps: patching the
+        # returned settings back reproduces the same object (idempotent)
+        client.get.return_value = [applied]
+        again = self._invoke(
+            tmp_path, "--json", "connectors", "set", "mqtt", "--disable", client=client
+        )
+        assert json.loads(again.output)["applied"] == applied
+
+    def test_set_then_show_reads_back_the_written_state(self, tmp_path):
+        """The PUT payload is what a later `connectors show` displays."""
+        client = MagicMock()
+        client.get.return_value = [
+            {"type": "esphome", "enabled": False, "description": "ESPHome export"}
+        ]
+        put_result = self._invoke(
+            tmp_path, "--json", "connectors", "set", "esphome", "--enable", client=client
+        )
+        payload = json.loads(put_result.output)["applied"]
+
+        client.get.return_value = [payload]
+        shown = json.loads(
+            self._invoke(tmp_path, "--json", "connectors", "show", "esphome", client=client).output
+        )
+        assert shown["enabled"] is True
+
+        # and the human table agrees with the JSON
+        listing = self._invoke(tmp_path, "connectors", "list", client=client)
+        assert "esphome" in listing.output

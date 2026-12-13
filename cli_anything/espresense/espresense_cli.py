@@ -13,6 +13,7 @@ from cli_anything.espresense.core import (
     config_devices as config_devices_core,
     config_source as config_source_core,
     config_yaml as config_core,
+    connectors as connectors_core,
     devices as devices_core,
     floors as floors_core,
     geometry,
@@ -628,6 +629,148 @@ def companion_settings_set(ctx, key, value, value_type):
         _abort(str(exc))
         return
     except global_settings_core.GlobalSettingsError as exc:
+        _abort(str(exc))
+        return
+    emit(ctx, out)
+
+
+# ──────────────────────────────────────────────────────── connectors
+# External connectors (Espalexa, ESPHome, the MQTT bridge, ...) — the
+# companion's pluggable bridges into other systems. Their settings live
+# OUTSIDE config.yaml in the companion's own state, at /api/connectors, and
+# the companion applies a PUT immediately — the same surface as the global
+# settings above, so likewise no --file / --restart applies.
+
+
+@cli.group()
+def connectors():
+    """Manage the companion's external connectors (Espalexa, ESPHome, MQTT, ...).
+
+    The companion ships pluggable connectors that export ESPresense presence
+    to other systems. `connectors list` shows what is configured, `connectors
+    set` flips flags or rewrites settings — applied immediately, no push and
+    no restart.
+    """
+
+
+@connectors.command("list")
+@click.pass_context
+def connectors_list(ctx):
+    """Every configured connector with its enabled flag and description."""
+    client = make_client(ctx)
+    try:
+        found = connectors_core.list_connectors(client)
+    except CompanionError as exc:
+        _abort(str(exc))
+        return
+    if not found:
+        emit(ctx, {"connectors": 0, "note": "no connectors configured on the companion"})
+        return
+    emit(ctx, connectors_core.rows(found))
+
+
+@connectors.command("types")
+@click.pass_context
+def connectors_types(ctx):
+    """Catalog of the connector types the companion ships (with purposes).
+
+    Static documentation, not live state — `connectors list` is the runtime
+    truth for what is actually configured.
+    """
+    emit(ctx, connectors_core.describe_types())
+
+
+@connectors.command("show")
+@click.argument("connector_id")
+@click.pass_context
+def connectors_show(ctx, connector_id):
+    """One connector's full settings (exits 1 while it is not configured).
+
+    Example:
+      connectors show mqtt
+    """
+    client = make_client(ctx)
+    try:
+        emit(ctx, connectors_core.get_connector(client, connector_id))
+    except CompanionError as exc:
+        _abort(str(exc))
+        return
+    except connectors_core.ConnectorError as exc:
+        _abort(str(exc))
+        return
+
+
+@connectors.command("set")
+@click.argument("connector_id")
+@click.argument("payload", required=False, metavar="[JSON]")
+@click.option("--enable", is_flag=True, help="Set enabled: true")
+@click.option("--disable", is_flag=True, help="Set enabled: false")
+@click.option("--description", default=None, help="Set the description text")
+@click.option(
+    "--set",
+    "extra_sets",
+    multiple=True,
+    help="Set one KEY=VALUE tuning pair (repeatable; values auto-typed)",
+)
+@click.option("--dry-run", is_flag=True, help="Report what would be PUT without doing it")
+@click.pass_context
+def connectors_set(ctx, connector_id, payload, enable, disable, description, extra_sets, dry_run):
+    """Write one connector's settings (put /api/connectors/<id>).
+
+    Two shapes:
+
+      * a full JSON payload REPLACES the settings — the escape hatch that also
+        works for a connector that is not configured yet;
+        connectors set mqtt '{"enabled": false, "rooms": ["kitchen"]}'
+      * no payload PATCHES the current settings — `--enable` / `--disable`
+        flip the enabled flag, `--description` sets the text and each
+        `--set KEY=VALUE` tunes one more key (values auto-typed: false is a
+        bool, 300 an int). Requires the connector to already be configured.
+
+    The companion applies the settings immediately — no restart involved.
+
+    Example:
+      connectors set mqtt --disable --dry-run   # inspect first
+    """
+    client = make_client(ctx)
+    if enable and disable:
+        _abort("--enable and --disable are mutually exclusive")
+        return
+    patch: dict = {}
+    if enable:
+        patch["enabled"] = True
+    if disable:
+        patch["enabled"] = False
+    if description is not None:
+        patch["description"] = description
+    for pair in extra_sets:
+        if "=" not in pair:
+            _abort(f"--set expects KEY=VALUE, got {pair!r}")
+            return
+        key, _, value = pair.partition("=")
+        key = key.strip()
+        if not key:
+            _abort("--set key must be non-empty")
+            return
+        patch[key] = settings_core.coerce(value)
+    replace = None
+    if payload is not None:
+        try:
+            replace = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            _abort(f"payload is not valid JSON: {exc}")
+            return
+        if not isinstance(replace, dict):
+            _abort("payload must be a JSON object")
+            return
+    try:
+        out = connectors_core.update_connector(
+            client, connector_id, patch=patch or None, replace=replace, dry_run=dry_run
+        )
+    except CompanionError as exc:
+        _abort(str(exc))
+        return
+    except connectors_core.ConnectorError as exc:
         _abort(str(exc))
         return
     emit(ctx, out)

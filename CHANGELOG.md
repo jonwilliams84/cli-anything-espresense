@@ -1,5 +1,59 @@
 # Changelog
 
+## [0.19.0] — 2026-12-13
+
+- **New: `connectors` — the companion's external connectors, finally managed.**
+  The companion ships pluggable connectors that bridge ESPresense presence into
+  other systems — Espalexa (Alexa), ESPHome, the MQTT bridge — configured in
+  the companion's own state at `/api/connectors`, right next to the global
+  settings. The harness had three transports, four settings surfaces and a
+  read-back twin for every MQTT write family, but NOTHING for this one: the
+  root README even claimed the CLI can "manage external converters" with no
+  command behind the claim. One group closes it:
+  - **`connectors list`** — every configured connector with its `type`,
+    `enabled` flag and `description` (camelCase/snake_case spellings both
+    handled; an empty deployment is reported as `{"connectors": 0}` rather
+    than a tableless silence). **`connectors types`** — a catalog of the
+    connector types the companion ships and what each is for (static docs;
+    `list` is always the runtime truth). **`connectors show <id>`** — one
+    connector's full settings object, **exiting 1 while it is not
+    configured**, so it gates scripts exactly like `devices whereis` / `mqtt
+    get` / `mqtt presence --device` do (`connectors show mqtt || echo
+    missing`). **`connectors set <id>`** — the write half, with two shapes:
+    flags (`--enable` / `--disable` / `--description` / repeatable `--set
+    KEY=VALUE`, values auto-typed via the same `settings.coerce` as
+    `companion settings-set`) deep-merge onto the connector's CURRENT
+    settings, so `--disable` flips one flag and nothing else; a full JSON
+    payload argument **REPLACES** the settings and is the escape hatch that
+    also works for a connector that is not configured yet. `--dry-run`
+    reports the exact PUT body without sending it.
+  - Connector ids are matched case-insensitively; the deep merge never
+    mutates the fetched settings, and the PUT payload equals the dry-run
+    report and reads back identical from `connectors show` — the apply→verify
+    arc is pinned by a workflow test. The companion applies the PUT
+    immediately: no config.yaml push, no restart (the same surface as
+    `companion settings-set`, so likewise no `--file` applies).
+  - Why it matters: a misbehaving integrator (Espalexa announcing stale
+    devices, the MQTT bridge disabled, ESPHome export off) was previously
+    invisible and untouchable from the CLI — you had to open the companion's
+    web UI. Auditing `connectors list` alongside `companion settings-get` now
+    covers the whole companion's non-config.yaml state, and `connectors set
+    <id> --disable` is the safe kill-switch an agent can run before touching
+    any config.
+  - Under the hood: `core/connectors.py` (new module — `list_connectors`,
+    `find`, `get_connector`, `rows`, `merge_settings`, `update_connector`,
+    `describe_types`, `normalize_id`, `ConnectorError`) treats the
+    `/api/connectors` LIST response as the truth so an unknown id is reported
+    as "not configured" instead of depending on a 404 body shape, and
+    tolerates wrapped containers and id→settings mappings. Unit-tested in
+    `test_core.py` (`TestNormalizeConnectorId` … `TestUpdateConnector`) and
+    E2E-tested in `test_full_e2e.py` (`TestConnectorsE2E` against the real
+    CLI: help surface, JSON/human list, `show` gating, both `set` shapes,
+    dry-run, coercion and syntax guards, companion-unreachable abort;
+    `TestConnectorsWorkflow`: dry-run → apply → verify with an idempotent
+    re-apply, and `set` → `show` read-back agreement). Both SKILL.md copies,
+    both READMEs, TEST.md and this changelog document it.
+
 ## [0.18.0] — 2026-12-05
 
 - **New: `mqtt node-settings` — the retained read-back twin of `mqtt
