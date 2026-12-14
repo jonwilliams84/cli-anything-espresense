@@ -240,22 +240,37 @@ class TestMqttWatch:
                     captured_handler[0](None, None, msg)
                     call_count[0] += 1
 
-            with patch.object(mqtt.time, "sleep", _sleep_and_inject):
-                with patch("unittest.mock.MagicMock.__setattr__", _capture_setattr):
-                    if caplog is not None:
-                        import logging
+            # watch() exits its collect loop on the *real* clock
+            # (`while time.time() < end`); with only `sleep` patched, one slow
+            # iteration on a loaded CI runner can burn the whole 10 ms
+            # `duration` budget before all messages are injected, so only a
+            # subset is collected (seen in CI: 1 of 3). Drive the loop with a
+            # deterministic fake clock that advances a fraction of the budget
+            # per call, so exactly the injected messages are always collected
+            # regardless of machine speed.
+            fake_clock = {"t": 1000.0}
 
-                        with caplog.at_level(
-                            logging.WARNING,
-                            logger="cli_anything.espresense.core.mqtt",
-                        ):
-                            result = mqtt.watch(
-                                "host", "espresense/#", duration=0.01, callback=callback
-                            )
-                    else:
+            def _fake_time():
+                fake_clock["t"] += 0.0001
+                return fake_clock["t"]
+
+            with (
+                patch.object(mqtt.time, "sleep", _sleep_and_inject),
+                patch.object(mqtt.time, "time", _fake_time),
+                patch("unittest.mock.MagicMock.__setattr__", _capture_setattr),
+            ):
+                if caplog is not None:
+                    import logging
+
+                    with caplog.at_level(
+                        logging.WARNING,
+                        logger="cli_anything.espresense.core.mqtt",
+                    ):
                         result = mqtt.watch(
                             "host", "espresense/#", duration=0.01, callback=callback
                         )
+                else:
+                    result = mqtt.watch("host", "espresense/#", duration=0.01, callback=callback)
 
         return result, fake_client
 

@@ -1,6 +1,6 @@
 ---
 name: cli-anything-espresense
-description: CLI harness for the ESPresense ecosystem — read/edit/validate the companion's YAML config, rotate or rename rooms, add and reshape room polygons, manage floors and their bounds, place nodes by geometry, curate the tracked-device registry on both the durable config.yaml side and the live runtime side, tune timeouts/locators/optimizers by dotted path, set deployment-wide global settings over REST or MQTT, talk to individual ESP firmware web servers, push MQTT settings, stream live device telemetry, query live presence (last-known position, node-to-device distances, node status, room occupancy), read back retained MQTT broker state, and aggregate fleet-level room usage from device history.
+description: CLI harness for the ESPresense ecosystem — read/edit/validate the companion's YAML config, rotate or rename rooms, add and reshape room polygons, manage floors and their bounds, place nodes by geometry, curate the tracked-device registry on both the durable config.yaml side and the live runtime side, tune timeouts/locators/optimizers by dotted path, set deployment-wide global settings over REST or MQTT, talk to individual ESP firmware web servers, push MQTT settings, stream live device telemetry, query live presence (last-known position, node-to-device distances, node status, room occupancy), read back retained MQTT broker state, manage the companion's external connectors (Espalexa, ESPHome, the MQTT bridge), and aggregate fleet-level room usage from device history.
 ---
 
 # cli-anything-espresense
@@ -67,6 +67,13 @@ per-node ESP32 web UI, and direct MQTT — behind a single Click CLI with full
   per-node twin of `mqtt settings` / `mqtt devices`, so all three writing
   families (global settings, device fingerprints, per-node settings) have
   read-backs that gate scripts (`--node <id>` exits 1 while absent).
+- Managing the companion's **external connectors** (Espalexa, ESPHome, the MQTT
+  bridge, ...) — see what is installed and why (`connectors list` /
+  `connectors types`), read one connector's full settings (`connectors show
+  <id>`, exits 1 while it is not configured), and flip or tune them
+  (`connectors set <id> --enable/--disable/--description/--set KEY=VALUE`, or a
+  full JSON payload that REPLACES the settings) — applied immediately, no
+  config.yaml push and no restart.
 
 ## Install
 
@@ -100,6 +107,7 @@ cli-anything-espresense --base-url http://<companion-ip>:8267 config save
 | `calibration` | `calibration get`, `calibration summary`, `calibration reset`, `calibration auto-optimize on`, `calibration compute <rssi> <metres> [--absorption N]` (pure maths: a reading taken at a known distance → the `rssi@1m` config value; RSSI is signed, pass it like coordinates) |
 | `history` | `history get <device-id> --start 2026-05-10T00:00Z --limit 50`, `history trail <device-id>` (movement summary: room segments per visit, first/last seen, rooms visited), `history heatmap [--device <id>]... [--limit N]` (room usage across all tracked devices: points, visits, dwell seconds, devices per room, most-used first) |
 | `mqtt` | `mqtt set-node <id> absorption 2.8`, `mqtt set-device <device-id> '{"name":"Watch"}'`, `mqtt pub <topic> <payload>`, `mqtt watch 'espresense/rooms/+/telemetry' --duration 10, `mqtt set-global expiration 300`, `mqtt settings [--key <k>] [--reveal]` (read back every retained global setting, parsed + secrets redacted; exits 1 for an absent `--key`), `mqtt devices [--device <id>]` (read back every retained per-device config on `<prefix>/settings/+/config` — the bulk read-back of `mqtt set-device`; `--device <id>` exits 1 while absent), `mqtt node-settings [--node <id>] [--reveal]` (read back every retained per-node setting on `<prefix>/rooms/+/+/set` — the bulk read-back of `mqtt set-node`, grouped by node; `--node <id>` exits 1 while that node has no retained settings), `mqtt get <topic>` (read back any single topic's retained/live value; exits 1 when nothing there), `mqtt presence [--device <id>]` (who is inside and where, folded off the retained device_tracker mirror `<prefix>/devices/+`: room / `away` per device, `room/100` confidence suffixes split off; `--device <id>` exits 1 while that device is absent — the broker-only occupancy/whereis twin), `mqtt distances [--device <id>] [--node <id>]` (aggregated distance snapshot), `mqtt sightings [--device <id>] [--room <id>]` (per-room JSON sighting detail: rssi / exp_rssi, `strongest` + `closest` room per device — the rssi half `distances` drops), `mqtt node-status` (online/offline), `mqtt telemetry [--node <id>]` (node health snapshot: uptime, free memory, RSSI, version), `mqtt topics [--family <f>] [--topic <filter>] [--reveal]` (inventory of EVERY retained topic under the prefix in one `<prefix>/#` listen — topic family, payload size and parsed payload per row, secret setting values redacted unless `--reveal`; the bulk read-back of the whole tree) |
+| `connectors` | `connectors list`, `connectors types`, `connectors show mqtt`, `connectors set mqtt --disable`, `connectors set esphome --set interval=30`, `connectors set espalexa '{"enabled": true}'` (full JSON payload REPLACES the settings) — the companion's external connectors at `/api/connectors` |
 | `config` | `config show`, `config save`, `config doctor --file cfg.yaml`, `config diff [--against draft.yaml] [--file cfg.yaml]` (running-vs-deployed drift, exits 1 on differences) |
 | `repl` | Interactive shell (default with no subcommand) |
 
@@ -145,6 +153,27 @@ pure maths (no node needed): it inverts the firmware's log-distance model,
 distance (`--absorption` is the exponent n, default 2.0). Persist a value
 you trust with `node config-set --rssi-at-1m` or
 `devices add-to-config --rssi-at-1m`.
+
+**External connectors are a fourth settings surface.** Espalexa, ESPHome and
+the MQTT bridge are configured in the companion's own state — served at
+`/api/connectors`, NOT config.yaml. `connectors list` is the runtime truth
+(the `connectors types` catalog only explains what the companion ships);
+`connectors show <id>` returns the full settings object and exits 1 while the
+connector is not configured, so it gates like `whereis` / `mqtt get`.
+`connectors set` has two shapes: flags patch the CURRENT settings (deep
+merge, so `--enable` only flips the one flag) and need the connector to
+already exist, while a full JSON payload REPLACES them and works for a
+connector that is not configured yet. Values in `--set KEY=VALUE` auto-type
+exactly like `companion settings-set` (`false` is a bool, `300` an int). The
+companion applies the PUT immediately — no push, no restart — same surface as
+the global settings. Use `--dry-run` to inspect the merged result first:
+
+```bash
+cli-anything-espresense --json connectors list
+cli-anything-espresense connectors set mqtt --disable --dry-run
+cli-anything-espresense --json connectors set mqtt --disable
+cli-anything-espresense --json connectors show mqtt   # verify what sticks
+```
 
 **MQTT setting publishes** target `espresense/rooms/<node_id>/<key>/set` and
 are retained by default — the node applies the new value on next message

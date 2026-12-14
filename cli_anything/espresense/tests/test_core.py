@@ -16,6 +16,7 @@ from cli_anything.espresense.core import (
     calibration as calibration_core,
     config_devices as config_devices_core,
     config_yaml as config_yaml_core,
+    connectors as connectors_core,
     devices,
     global_settings as global_settings_core,
     history as history_core,
@@ -2733,3 +2734,223 @@ class TestNodeSettingsView:
         ]
         view = mqtt_core.node_settings_view(mqtt_core.latest_by_topic(recs).values())
         assert view == {"kitchen": {"room": "v2"}}
+
+
+# ── external connectors (core/connectors.py) ─────────────────────────────────
+
+
+CONNECTOR_LIST = [
+    {"type": "mqtt", "enabled": True, "description": "MQTT bridge", "rooms": ["kitchen"]},
+    {"type": "esphome", "enabled": False, "description": "ESPHome export"},
+]
+
+
+class TestNormalizeConnectorId:
+    def test_strips_and_lowercases(self):
+        assert connectors_core.normalize_id("  MQTT ") == "mqtt"
+
+    def test_empty_id_raises(self):
+        with pytest.raises(connectors_core.ConnectorError, match="non-empty"):
+            connectors_core.normalize_id("   ")
+        with pytest.raises(connectors_core.ConnectorError, match="non-empty"):
+            connectors_core.normalize_id("")
+        with pytest.raises(connectors_core.ConnectorError, match="non-empty"):
+            connectors_core.normalize_id(None)  # type: ignore[arg-type]
+
+
+class TestFindConnectorById:
+    def test_finds_settings_by_type_case_insensitively(
+        self,
+    ):
+        found = connectors_core.find(CONNECTOR_LIST, "MQTT")
+        assert found is not None
+        assert found["description"] == "MQTT bridge"
+
+    def test_matching_identity_key_can_be_id_too(self):
+        found = connectors_core.find([{"id": "Espalexa", "enabled": True}], "espalexa")
+        assert found is not None
+        assert found["enabled"] is True
+
+    def test_absent_returns_none(self):
+        assert connectors_core.find(CONNECTOR_LIST, "espalexa") is None
+        assert connectors_core.find([], "mqtt") is None
+
+    def test_non_dict_entries_ignored(self):
+        assert connectors_core.find(["x", None, 5], "mqtt") is None
+
+    def test_identity_lookup_normalises_empty_case(self):
+        assert connectors_core.find([{}], "mqtt") is None
+
+
+class TestConnectorRows:
+    def test_rows_normalize_the_three_display_columns(self):
+        rows = connectors_core.rows(CONNECTOR_LIST)
+        assert rows == [
+            {"type": "mqtt", "enabled": True, "description": "MQTT bridge"},
+            {"type": "esphome", "enabled": False, "description": "ESPHome export"},
+        ]
+
+    def test_camel_case_spellings_are_handled(self):
+        rows = connectors_core.rows([{"Type": "MQTT", "Enabled": True, "Description": "bridge"}])
+        assert rows == [{"type": "MQTT", "enabled": True, "description": "bridge"}]
+
+    def test_absent_optional_fields_are_none(self):
+        rows = connectors_core.rows([{"type": "mqtt"}])
+        assert rows == [{"type": "mqtt", "enabled": None, "description": None}]
+
+    def test_absent_enabled_is_none_not_false(self):
+        """A missing flag must not print as a configured-off connector."""
+        rows = connectors_core.rows([{"type": "mqtt"}])
+        assert rows[0]["enabled"] is None
+
+
+class TestListConnectors:
+    def _client(self, response):
+        client = MagicMock()
+        client.get.return_value = response
+        return client
+
+    def test_list_is_the_wire_response(self):
+        client = self._client(CONNECTOR_LIST)
+        assert connectors_core.list_connectors(client) == CONNECTOR_LIST
+        client.get.assert_called_once_with("/api/connectors")
+
+    def test_wrapped_container_unwrapped(self):
+        assert (
+            connectors_core.list_connectors(self._client({"connectors": CONNECTOR_LIST}))
+            == CONNECTOR_LIST
+        )
+
+    def test_id_settings_mapping_annotated_with_keys(self):
+        got = connectors_core.list_connectors(
+            self._client({"mqtt": {"enabled": True}, "esphome": {"enabled": False}})
+        )
+        assert [row["type"] for row in connectors_core.rows(got)] == ["mqtt", "esphome"]
+
+    def test_single_settings_dict_is_one_entry(self):
+        got = connectors_core.list_connectors(self._client({"type": "mqtt", "enabled": True}))
+        assert got == [{"type": "mqtt", "enabled": True}]
+
+    def test_none_response_raises(self):
+        with pytest.raises(connectors_core.ConnectorError, match="no connectors payload"):
+            connectors_core.list_connectors(self._client(None))
+
+    def test_scalar_response_raises(self):
+        with pytest.raises(connectors_core.ConnectorError, match="unexpected"):
+            connectors_core.list_connectors(self._client("nope"))
+
+    def test_empty_list_is_valid_but_empty(self):
+        assert connectors_core.list_connectors(self._client([])) == []
+
+
+class TestGetConnector:
+    def test_found_returns_full_settings(self):
+        client = MagicMock()
+        client.get.return_value = CONNECTOR_LIST
+        assert connectors_core.get_connector(client, "mqtt") == CONNECTOR_LIST[0]
+
+    def test_absent_connector_raises_with_guidance(self):
+        client = MagicMock()
+        client.get.return_value = CONNECTOR_LIST
+        with pytest.raises(connectors_core.ConnectorError, match="'espalexa' is not configured"):
+            connectors_core.get_connector(client, "espalexa")
+
+
+class TestMergeSettings:
+    def test_nested_dicts_merge_recursively(self):
+        merged = connectors_core.merge_settings(
+            {"a": {"x": 1, "y": 2}, "b": 1}, {"a": {"y": 3, "z": 4}}
+        )
+        assert merged == {"a": {"x": 1, "y": 3, "z": 4}, "b": 1}
+
+    def test_scalars_replace(self):
+        assert connectors_core.merge_settings({"enabled": True}, {"enabled": False}) == {
+            "enabled": False
+        }
+
+    def test_non_dict_patch_value_replaces_wholesale(self):
+        merged = connectors_core.merge_settings({"a": {"x": 1}}, {"a": [1, 2]})
+        assert merged == {"a": [1, 2]}
+
+    def test_inputs_not_mutated(self):
+        current = {"a": {"x": 1}}
+        patch = {"a": {"y": 2}}
+        connectors_core.merge_settings(current, patch)
+        assert current == {"a": {"x": 1}}
+        assert patch == {"a": {"y": 2}}
+
+    def test_merge_over_empty_current(self):
+        assert connectors_core.merge_settings({}, {"enabled": True}) == {"enabled": True}
+
+
+class TestDescribeTypes:
+    def test_catalog_lists_the_shipped_connectors(self):
+        types = connectors_core.describe_types()
+        names = [entry["type"] for entry in types]
+        assert {"mqtt", "esphome", "espalexa"} <= set(names)
+        assert all(entry.get("description") for entry in types)
+
+    def test_returns_copies_not_the_modules(self):
+        types = connectors_core.describe_types()
+        types[0]["description"] = "mutated"
+        assert connectors_core.describe_types()[0]["description"] != "mutated"
+
+
+class TestUpdateConnector:
+    def _client(self, response=CONNECTOR_LIST):
+        client = MagicMock()
+        client.get.return_value = response
+        return client
+
+    def test_patch_mode_merges_onto_current_and_puts(self):
+        client = self._client()
+        out = connectors_core.update_connector(client, "mqtt", patch={"enabled": False})
+        assert out == {
+            "type": "mqtt",
+            "mode": "patch",
+            "applied": {**CONNECTOR_LIST[0], "enabled": False},
+            "dry_run": False,
+        }
+        client.get.assert_called_once_with("/api/connectors")
+        client.put.assert_called_once_with(
+            "/api/connectors/mqtt", json={**CONNECTOR_LIST[0], "enabled": False}
+        )
+
+    def test_patch_keeps_unmentioned_subkeys(self):
+        current = {"type": "mqtt", "rooms": {"kitchen": True, "study": True}}
+        client = self._client([current])
+        out = connectors_core.update_connector(client, "mqtt", patch={"rooms": {"study": False}})
+        assert out["applied"]["rooms"] == {"kitchen": True, "study": False}
+
+    def test_replace_mode_puts_the_payload_as_is_without_getting(self):
+        client = self._client()
+        payload = {"enabled": False, "rooms": ["kitchen"]}
+        out = connectors_core.update_connector(client, "espalexa", replace=payload)
+        assert out["mode"] == "replace"
+        assert out["applied"] == payload
+        client.get.assert_not_called()
+        client.put.assert_called_once_with("/api/connectors/espalexa", json=payload)
+
+    def test_dry_run_reports_without_putting(self):
+        client = self._client()
+        out = connectors_core.update_connector(
+            client, "mqtt", patch={"enabled": False}, dry_run=True
+        )
+        assert out["dry_run"] is True
+        client.put.assert_not_called()
+
+    def test_patch_into_unconfigured_connector_is_refused(self):
+        client = self._client()
+        with pytest.raises(connectors_core.ConnectorError, match="not configured"):
+            connectors_core.update_connector(client, "espalexa", patch={"enabled": False})
+        client.put.assert_not_called()
+
+    def test_no_patch_and_no_replace_refused(self):
+        with pytest.raises(connectors_core.ConnectorError, match="nothing to apply"):
+            connectors_core.update_connector(self._client(), "mqtt")
+
+    def test_patch_flag_false_is_still_a_patch(self):
+        """`--disable` must map to a real patch even when dict is falsy-ish."""
+        client = self._client()
+        out = connectors_core.update_connector(client, "mqtt", patch={"enabled": False})
+        assert out["applied"]["enabled"] is False

@@ -474,6 +474,7 @@ is the `absorption` setting) for a reading you took at a known distance.
 | `mqtt get / settings / devices / topics` | Read-back of retained broker state: any single topic (`get`), the whole global-settings table parsed + redacted (`settings`), every retained per-device config fingerprint at once (`devices`, gate with `--device <id>`), and the full retained-topic inventory with families + payload sizes (`topics`) |
 | `mqtt distances / sightings / node-status / telemetry` | Aggregated live snapshots: node→device distances, per-room device sighting detail (rssi / exp_rssi, strongest + closest room), node online/offline status, node health (uptime / free memory / RSSI / version) |
 | `config show / save / doctor / diff` | Local connection profile + config.yaml validation; `diff` compares the companion's running config against the deployed file and reports the drift as dotted paths (exits 1 on differences) |
+| `connectors list / types / show / set` | The companion's external connectors (Espalexa, ESPHome, MQTT, ...): inspect what is configured and why, flip `--enable`/`--disable`, patch settings (`--set KEY=VALUE`, `--description`) or replace them with a full JSON payload — applied immediately, no config.yaml push and no restart; `show` exits 1 while the connector is not configured |
 | `repl` | Interactive shell (default if no subcommand) |
 
 `nodes delete` clears the companion's runtime settings for a node;
