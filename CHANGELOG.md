@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.19.1] — 2026-12-14
+
+- **Fixed: `mqtt watch` test flake — CI collected 1 of 3 messages.**
+  The `TestMqttWatch` helper injected messages via a patched `time.sleep` while
+  `watch()` still timed its collect loop against the *real* wall clock; on a
+  loaded CI runner one slow iteration could burn the whole 10 ms `duration`
+  budget before all messages arrived, failing
+  `test_watch_collects_multiple_messages` (assert 1 == 3). The helper now also
+  drives the loop with a deterministic fake clock, so every injected message is
+  collected regardless of machine speed. No production code changed.
+
 ## [0.19.0] — 2026-12-13
 
 - **New: `connectors` — the companion's external connectors, finally managed.**
