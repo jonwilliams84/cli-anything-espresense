@@ -1710,6 +1710,103 @@ class TestNodeCalibrate:
             c.calibrate("", 1.0)
 
 
+class TestNodeOtaUpdate:
+    """POST /update — the firmware HTTPUpdateServer OTA upload (v0.20.0)."""
+
+    def _make_fw(self, tmp_path, payload=b"ESPRESENSE-FW", name="firmware.bin"):
+        path = tmp_path / name
+        path.write_bytes(payload)
+        return str(path)
+
+    def test_uploads_multipart_file_field_named_update(self, tmp_path):
+        path = self._make_fw(tmp_path)
+        c = NodeClient("host")
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = "OK"
+        with patch.object(c.session, "request", return_value=mock_resp) as mock_req:
+            result = c.ota_update(path)
+        assert mock_req.call_args[0][0] == "POST"
+        assert mock_req.call_args[0][1].endswith("/update")
+        files = mock_req.call_args[1]["files"]
+        assert set(files) == {"update"}
+        upload_name, body, mimetype = files["update"]
+        assert upload_name == "firmware.bin"
+        assert mimetype == "application/octet-stream"
+        assert body == b"ESPRESENSE-FW"
+
+    def test_success_result_reports_status_body_bytes_filename(self, tmp_path):
+        path = self._make_fw(tmp_path, b"\x01\x02\x03", name="esp32.factory.bin")
+        c = NodeClient("host")
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = "OK"
+        with patch.object(c.session, "request", return_value=mock_resp):
+            result = c.ota_update(path)
+        assert result["status"] == 200
+        assert result["body"] == "OK"
+        assert result["bytes"] == 3
+        assert result["filename"] == "esp32.factory.bin"
+
+    def test_timeout_is_forwarded_to_the_upload_request(self, tmp_path):
+        path = self._make_fw(tmp_path)
+        c = NodeClient("host")
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = "OK"
+        with patch.object(c.session, "request", return_value=mock_resp) as mock_req:
+            c.ota_update(path, timeout=600)
+        assert mock_req.call_args[1]["timeout"] == 600
+
+    def test_timeout_defaults_to_none_client_budget_applies(self, tmp_path):
+        path = self._make_fw(tmp_path)
+        c = NodeClient("host")
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = "OK"
+        with patch.object(c.session, "request", return_value=mock_resp) as mock_req:
+            c.ota_update(path)
+        assert mock_req.call_args[1]["timeout"] is None
+
+    def test_http_error_raises_node_error_with_status_and_body(self, tmp_path):
+        path = self._make_fw(tmp_path)
+        c = NodeClient("host")
+        mock_resp = MagicMock()
+        mock_resp.status_code = 500
+        mock_resp.text = "Not Enough Space"
+        with patch.object(c.session, "request", return_value=mock_resp):
+            with pytest.raises(NodeError, match="500.*Not Enough Space"):
+                c.ota_update(path)
+
+    def test_transport_error_wraps_in_node_error(self, tmp_path):
+        import requests as _requests
+
+        path = self._make_fw(tmp_path)
+        c = NodeClient("host")
+        with patch.object(
+            c.session,
+            "request",
+            side_effect=_requests.ConnectionError("host unreachable"),
+        ):
+            with pytest.raises(NodeError, match="host unreachable"):
+                c.ota_update(path)
+
+    def test_missing_file_raises_node_error_not_traceback(self, tmp_path):
+        c = NodeClient("host")
+        with pytest.raises(NodeError, match="firmware file not found"):
+            c.ota_update(str(tmp_path / "nope.bin"))
+
+    def test_empty_path_raises_value_error(self):
+        c = NodeClient("host")
+        with pytest.raises(ValueError, match="firmware_path"):
+            c.ota_update("")
+
+    def test_directory_is_not_a_firmware_file(self, tmp_path):
+        c = NodeClient("host")
+        with pytest.raises(NodeError, match="firmware file not found"):
+            c.ota_update(str(tmp_path))
+
+
 # ══════════════════════════════════════════════════ mqtt read side (v0.11.0)
 
 

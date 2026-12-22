@@ -19,6 +19,11 @@ HeadlessWiFiSettings library):
                                    — you measured `distance` metres to `name`;
                                      the firmware recomputes that device's
                                      rssi@1m from its current reading
+  POST /update                     — OTA firmware upload (the classic Arduino
+                                     HTTPUpdateServer): multipart file upload
+                                     with the field name `update`; on success
+                                     the node flashes the image and reboots
+                                     itself, dropping offline briefly.
 
 Settings forms always trigger a node restart after POST, so callers should
 expect the node to drop offline briefly.
@@ -29,6 +34,7 @@ PUTs a new `room` setting and triggers the restart.
 
 from __future__ import annotations
 
+import os
 from typing import Any, Optional
 
 import requests
@@ -197,3 +203,49 @@ class NodeClient:
             return resp.json()
         except ValueError:
             return {"raw": resp.text}
+
+    # ── OTA firmware upload ─────────────────────────────────────────────────
+
+    def ota_update(self, firmware_path: str, *, timeout: Optional[int] = None) -> dict:
+        """POST /update — upload a firmware image to the node's OTA endpoint.
+
+        This is the endpoint behind the node web UI's firmware-update page:
+        the Arduino HTTPUpdateServer shipped in the ESPresense firmware, a
+        multipart form upload with the file field named `update`. On success
+        the node flashes the image and reboots ITSELF, so it drops off the
+        network for ~30-60s and comes back with the new firmware; callers
+        should not send anything else to the node right after a successful
+        upload.
+
+        `firmware_path` is a local file (usually an `.ino.bin` / `.factory.bin`
+        image for the node's ESP32). `timeout` overrides the client timeout
+        for the upload request only — a flash image over a slow LAN can take
+        far longer than the default 10s HTTP budget.
+
+        Returns {"status": <http code>, "body": <text>, "bytes": <size>,
+        "filename": <basename>}. On failure the HTTPUpdateServer answers with
+        a non-200 status whose body carries its own reason.
+        """
+        if not firmware_path:
+            raise ValueError("firmware_path must be non-empty")
+        if not os.path.isfile(firmware_path):
+            raise NodeError(f"firmware file not found: {firmware_path}")
+        filename = os.path.basename(firmware_path)
+        with open(firmware_path, "rb") as fh:
+            data = fh.read()
+        resp = self._request(
+            "POST",
+            "/update",
+            timeout=timeout,
+            files={
+                "update": (filename, data, "application/octet-stream"),
+            },
+        )
+        if resp.status_code >= 400:
+            raise NodeError(f"POST /update -> {resp.status_code}: {resp.text[:200]}")
+        return {
+            "status": resp.status_code,
+            "body": resp.text,
+            "bytes": len(data),
+            "filename": filename,
+        }

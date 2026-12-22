@@ -100,7 +100,7 @@ cli-anything-espresense --base-url http://<companion-ip>:8267 config save
 | `rooms` (geometry) | `rooms geometry`, `rooms locate 5 1`, `rooms overlaps`, `rooms set-points Office --point 0,0 --point 5,0 --point 5,4 --point 0,4`, `rooms move Office 1 -2`, `rooms scale Office 1.1`, `rooms set-color Office '#a3c9f9'` |
 | `floors` | `floors list`, `floors show gf`, `floors add bs --name "Basement" --bounds "0,0,0 6,4,2.4"`, `floors rename bs "Cellar"`, `floors retag bs basement`, `floors set-bounds gf 0,0,0 10,8,2.4`, `floors fit-bounds gf --margin 0.25`, `floors delete bs --force` |
 | `nodes` | `nodes list`, `nodes show <id>`, `nodes add <name> --room "Office" --point 1,2,3`, `nodes place <name> --room "Office"`, `nodes remove-from-config <name>`, `nodes rename-in-config <old> <new>`, `nodes set-point <name> X Y Z`, `nodes restart <id>`, `nodes delete <id>`, `nodes update-firmware <id> <url>`, `nodes put-settings <id> '{"calibration":{"absorption":2.8}}'` |
-| `node` | `node info <ip>`, `node restart <ip>`, `node reboot <ip>`, `node settings <ip> --section extras`, `node set <ip> absorption=2.8`, `node rename <ip> <new-name>`, `node devices <ip>`, `node config-list <ip>`, `node config-set <ip> <device-id> --name X --rssi-at-1m -59`, `node config-delete <ip> <device-id>`, `node calibrate <ip> <device-id> <metres>` (firmware calibration flow: device held at a known distance) |
+| `node` | `node info <ip>`, `node restart <ip>`, `node reboot <ip>`, `node settings <ip> --section extras`, `node set <ip> absorption=2.8`, `node rename <ip> <new-name>`, `node devices <ip>`, `node config-list <ip>`, `node config-set <ip> <device-id> --name X --rssi-at-1m -59`, `node config-delete <ip> <device-id>`, `node calibrate <ip> <device-id> <metres>` (firmware calibration flow: device held at a known distance), `node update <ip> firmware.bin` (OTA firmware upload to the node's POST /update — the image is pushed from this machine, the node flashes + reboots itself) |
 | `devices` (runtime) | `devices list`, `devices show <id>`, `devices set <id> --name "Jon Phone" --ref-rssi -59` and `devices set <id> --distance 6 --accuracy 2 --no-discovery --include 'tile:1,tile:2' --id-prefix-filter 'tile:'` (live runtime edits incl. the location filters — no push, no restart; clearing a filter is durable, use update-in-config), `devices delete <id>`, `devices whereis <id>` (last known position), `devices occupancy [--floor <floor>]` (who is in which room) |
 | `devices` (config.yaml) | `devices list-in-config`, `devices show-in-config <id>`, `devices add-to-config 'irk:abc' --name "Jon Phone" --rssi-at-1m -65`, `devices add-to-config 'tile:abc' --id-prefix-filter 'tile:' --distance 8 --accuracy 2 --no-discovery`, `devices update-in-config 'irk:abc' --rssi-at-1m -61`, `devices update-in-config 'irk:abc' --include 'irk:abc,irk:def' --exclude 'ghost-id'`, `devices update-in-config 'irk:abc' --clear-distance`, `devices remove-from-config 'irk:abc'` (filters decide what gets tracked and what fixes are accepted; every filter has a `--clear-*` twin) |
 | `settings` | `settings show`, `settings show --section mqtt`, `settings get locators.nelder_mead.enabled`, `settings set away_timeout 300`, `settings unset weighting.algorithm`, `settings locators`, `settings locator nadaraya_watson off`, `settings optimizers`, `settings optimizer absorption off` |
@@ -153,6 +153,17 @@ pure maths (no node needed): it inverts the firmware's log-distance model,
 distance (`--absorption` is the exponent n, default 2.0). Persist a value
 you trust with `node config-set --rssi-at-1m` or
 `devices add-to-config --rssi-at-1m`.
+
+**Updating one node's firmware locally** (`node update <ip> firmware.bin`)
+pushes a binary image straight to the firmware's OTA endpoint
+(`POST /update`, the HTTPUpdateServer behind the node web UI's update tab).
+The node flashes the image and reboots ITSELF — expect ~30–60s offline, and
+do not touch the node between the upload and the reboot. Verify with
+`node info <ip>` once it is back. The image must exist locally; use
+`node update <ip> fw.bin --timeout 600` for big files on slow LANs. The
+companion-side twin (`nodes update-firmware <id> <url>`) hands the
+companion a URL instead — use it when the companion can reach the firmware
+and this machine cannot.
 
 **External connectors are a fourth settings surface.** Espalexa, ESPHome and
 the MQTT bridge are configured in the companion's own state — served at

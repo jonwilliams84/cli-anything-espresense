@@ -1739,6 +1739,49 @@ def node_calibrate(ctx, host, name, distance):
     emit(ctx, {"host": host, "name": name, "distance": distance, "result": result})
 
 
+@node.command("update")
+@click.argument("host")
+@click.argument("firmware", type=click.Path(exists=True, dir_okay=False, allow_dash=False))
+@click.option(
+    "--timeout",
+    default=None,
+    type=int,
+    help="Upload timeout in seconds (default: the client's HTTP timeout)",
+)
+@click.pass_context
+def node_update(ctx, host, firmware, timeout):
+    """Upload a firmware image to HOST's OTA endpoint (POST /update).
+
+    The same flow as the "update" tab in the node's own web UI: a multipart
+    upload of a firmware binary (.ino.bin / .factory.bin) to the firmware's
+    HTTPUpdateServer. On success the node flashes the image and reboots
+    ITSELF — it drops off the network for ~30-60s and comes back with the
+    new firmware, so don't schedule anything against the node immediately
+    after. `node info HOST` confirms the new version once it is back.
+
+    This is the node-local twin of `nodes update-firmware ID URL`, which
+    sends a URL to the companion and relies on the companion being able to
+    reach it; here the image is pushed straight from this machine.
+    """
+    try:
+        result = _node_client(ctx, host).ota_update(firmware, timeout=timeout)
+    except node_direct.NodeError as exc:
+        _abort(str(exc))
+    emit(
+        ctx,
+        {
+            "host": host,
+            "file": result.get("filename"),
+            "bytes": result.get("bytes"),
+            "status": result.get("status"),
+            "body": result.get("body"),
+            "update_started": True,
+        },
+    )
+    if not ctx.obj.get("as_json"):
+        click.echo("node is flashing + rebooting — back in ~30-60s", err=True)
+
+
 # ──────────────────────────────────────────────────────── devices (companion view)
 
 
