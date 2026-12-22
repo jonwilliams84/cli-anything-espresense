@@ -1,5 +1,58 @@
 # Changelog
 
+## [0.20.0] — 2026-12-22
+
+- **New: `node update` — push firmware straight to a node from this
+  machine.** The companion side had a firmware story from day one
+  (`nodes update-firmware <id> <url>`: hand the companion a URL), but the
+  node firmware's OWN update transport — the update tab in every node's web
+  UI, the Arduino HTTPUpdateServer answering multipart uploads on
+  `POST /update` — was unreachable from the harness. If you keep a built
+  `.factory.bin` locally and the companion isn't around (or can't reach the
+  URL), there was no way to flash a node at all, short of opening its web
+  page in a browser. One command closes it:
+  - **`node update <host> <firmware.bin>`** — a multipart OTA upload of a
+    local image (`.ino.bin` / `.factory.bin`) to the node's `POST /update`,
+    with the file field and MIME type the HTTPUpdateServer expects. On
+    success the node flashes the image and reboots ITSELF — it drops off the
+    network for ~30–60s and comes back running the new firmware, so the
+    command reports `{host, file, bytes, status, body, update_started}` and
+    (in human mode) says exactly that; don't schedule anything else against
+    the node between upload and reboot, and confirm the new version with
+    `node info <host>` when it's back. A failing updater answers with a
+    non-200 status whose body carries its own reason ("Not Enough Space",
+    wrong-image errors) — surfaced verbatim in the error message, exit 1,
+    no traceback. `--timeout N` overrides the upload budget (a flash image
+    over a slow LAN needs far more than the default 10s HTTP timeout); the
+    file must exist locally, so a typo is a Click usage error and never
+    touches the node.
+  - Node-local twin of `nodes update-firmware` is now a two-option choice:
+    the companion route when the firmware lives at a URL the companion can
+    reach, the direct route when the image is on this machine. The
+    companion stays untouched either way — no config.yaml push, no restart,
+    no registry entry: the node's web server does the flashing itself.
+  - Why it matters: firmware rollout was the one node chore that always
+    required either the companion or a browser. Now the whole loop — flash
+    (`node update`), verify (`node info`), calibrate (`node calibrate` /
+    `calibration compute`), persist (`node config-set --rssi-at-1m`) — is
+    scriptable end to end against a bare node IP.
+  - Under the hood: `NodeClient.ota_update(firmware_path, *, timeout)`
+    (new in `core/node_direct.py`, alongside the `/calibrate` flow)
+    validates the path before touching the network, streams the file as a
+    `multipart/form-data` field named `update` with
+    `application/octet-stream`, and tolerates the updater's plain-text
+    reply. Unit-tested in `test_core.py` (`TestNodeOtaUpdate`: multipart
+    shape with the basename + exact file bytes, success report, timeout
+    forwarding and its `None` default, HTTP 500 carrying the updater's
+    reason, transport errors and missing/directory/empty paths refused) and
+    E2E-tested in `test_full_e2e.py` (`TestNodeUpdateE2E`: JSON and human
+    output, the exact core call including `--timeout`, usage error on a
+    nonexistent file, clean `NodeError` abort, `--help` naming the OTA flow
+    and the companion twin; `TestNodeUpdateWorkflow`: update → `node info`
+    reports the new firmware version, OTA first and status read second,
+    nothing touched in between). Both SKILL.md copies, both READMEs,
+    TEST.md and this changelog document it.
+
 ## [0.19.1] — 2026-12-14
 
 - **Fixed: `mqtt watch` test flake — CI collected 1 of 3 messages.**

@@ -452,6 +452,20 @@ value you trust via `node config-set --rssi-at-1m` or
 firmware's log-distance model (`rssi@1m = rssi + 10·n·log10(d)`, where `n`
 is the `absorption` setting) for a reading you took at a known distance.
 
+### Install firmware on one node
+
+```bash
+cli-anything-espresense node update 10.32.101.32 espresense.factory.bin
+cli-anything-espresense node update 10.32.101.32 fw.bin --timeout 600
+cli-anything-espresense node info 10.32.101.32   # new version, once it's back
+```
+
+`node update` pushes a local binary image straight to the firmware's OTA
+endpoint (`POST /update`, the HTTPUpdateServer behind the node web UI's
+update tab). The node flashes and reboots **itself** (~30–60s offline) —
+don't touch the node between upload and reboot. The companion-side twin,
+`nodes update-firmware <id> <url>`, hands the companion a URL instead.
+
 ## Commands
 
 | Group | Purpose |
@@ -461,7 +475,7 @@ is the `absorption` setting) for a reading you took at a known distance.
 | `rooms geometry / locate / overlaps / set-points / move / scale / set-color` | Measure and reshape room polygons |
 | `floors list / show / add / rename / retag / set-bounds / fit-bounds / delete` | Full floor CRUD in config.yaml |
 | `nodes list / show / add / place / remove-from-config / rename-in-config / set-point / restart / delete / update-firmware / put-settings` | Manage nodes from the companion side |
-| `node info / restart / reboot / settings / set / rename / scan-wifi / devices / config-list / config-set / config-delete / calibrate` | Direct HTTP to one ESP node, incl. device distance calibration |
+| `node info / restart / reboot / settings / set / rename / scan-wifi / devices / config-list / config-set / config-delete / calibrate / update` | Direct HTTP to one ESP node, incl. device distance calibration and local OTA firmware upload (`POST /update`) |
 | `devices list / show / set / delete` | Tracked devices, companion runtime view (phones, tags, beacons); `set` also tunes the runtime location filters live (`--include`/`--exclude`/`--id-prefix-filter`, `--accuracy`/`--distance`, `--discovery`) |
 | `devices whereis / occupancy` | Live presence queries: last known position of one device; who is in which room right now |
 | `devices list-in-config / show-in-config / add-to-config / update-in-config / remove-from-config` | The durable `devices:` block of config.yaml, incl. the per-device location filters (`--include`/`--exclude`/`--id-prefix-filter`, `--accuracy`/`--distance` clamps, `--discovery`, each with a `--clear-*` twin) |

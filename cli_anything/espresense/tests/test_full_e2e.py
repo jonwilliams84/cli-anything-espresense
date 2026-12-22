@@ -1385,6 +1385,173 @@ class TestCalibrationWorkflow:
         assert json.loads(one_metre.output)["rssi_at_1m"] == firmware_value
 
 
+class TestNodeUpdateE2E:
+    """`node update HOST FILE` — the firmware HTTPUpdateServer OTA upload."""
+
+    def _make_fw(self, tmp_path, name="espresense.factory.bin"):
+        path = tmp_path / name
+        path.write_bytes(b"\xe9" + b"\x00" * 15)
+        return str(path)
+
+    def test_json_output_and_the_core_call(self, tmp_path):
+        from cli_anything.espresense import espresense_cli as cli_mod
+
+        cfg = _cfg(tmp_path)
+        fw = self._make_fw(tmp_path)
+        mock_node = MagicMock()
+        mock_node.ota_update.return_value = {
+            "status": 200,
+            "body": "OK",
+            "bytes": 16,
+            "filename": "espresense.factory.bin",
+        }
+        with patch.object(cli_mod, "_node_client", return_value=mock_node):
+            result = CliRunner().invoke(
+                cli, ["--config", str(cfg), "--json", "node", "update", "10.0.0.5", fw]
+            )
+        assert result.exit_code == 0
+        out = json.loads(result.output)
+        assert out["host"] == "10.0.0.5"
+        assert out["file"] == "espresense.factory.bin"
+        assert out["bytes"] == 16
+        assert out["status"] == 200
+        assert out["body"] == "OK"
+        assert out["update_started"] is True
+        mock_node.ota_update.assert_called_once_with(fw, timeout=None)
+
+    def test_human_output_mentions_reboot(self, tmp_path):
+        from cli_anything.espresense import espresense_cli as cli_mod
+
+        cfg = _cfg(tmp_path)
+        fw = self._make_fw(tmp_path)
+        mock_node = MagicMock()
+        mock_node.ota_update.return_value = {
+            "status": 200,
+            "body": "OK",
+            "bytes": 16,
+            "filename": "f.bin",
+        }
+        with patch.object(cli_mod, "_node_client", return_value=mock_node):
+            result = CliRunner().invoke(
+                cli, ["--config", str(cfg), "node", "update", "10.0.0.5", fw]
+            )
+        assert result.exit_code == 0
+        assert "reboot" in result.output
+
+    def test_timeout_flag_reaches_the_core_call(self, tmp_path):
+        from cli_anything.espresense import espresense_cli as cli_mod
+
+        cfg = _cfg(tmp_path)
+        fw = self._make_fw(tmp_path)
+        mock_node = MagicMock()
+        mock_node.ota_update.return_value = {
+            "status": 200,
+            "body": "OK",
+            "bytes": 16,
+            "filename": "f.bin",
+        }
+        with patch.object(cli_mod, "_node_client", return_value=mock_node):
+            result = CliRunner().invoke(
+                cli,
+                [
+                    "--config",
+                    str(cfg),
+                    "--json",
+                    "node",
+                    "update",
+                    "10.0.0.5",
+                    fw,
+                    "--timeout",
+                    "600",
+                ],
+            )
+        assert result.exit_code == 0
+        mock_node.ota_update.assert_called_once_with(fw, timeout=600)
+
+    def test_missing_firmware_file_is_a_usage_error(self, tmp_path):
+        from cli_anything.espresense import espresense_cli as cli_mod
+
+        cfg = _cfg(tmp_path)
+        mock_node = MagicMock()
+        with patch.object(cli_mod, "_node_client", return_value=mock_node):
+            result = CliRunner().invoke(
+                cli,
+                ["--config", str(cfg), "node", "update", "10.0.0.5", str(tmp_path / "no.bin")],
+            )
+        assert result.exit_code == 2
+        mock_node.ota_update.assert_not_called()
+
+    def test_node_error_aborts_with_message_not_traceback(self, tmp_path):
+        from cli_anything.espresense import espresense_cli as cli_mod
+        from cli_anything.espresense.core.node_direct import NodeError
+
+        cfg = _cfg(tmp_path)
+        fw = self._make_fw(tmp_path)
+        mock_node = MagicMock()
+        mock_node.ota_update.side_effect = NodeError("POST /update -> 500: Not Enough Space")
+        with patch.object(cli_mod, "_node_client", return_value=mock_node):
+            result = CliRunner().invoke(
+                cli, ["--config", str(cfg), "node", "update", "10.0.0.5", fw]
+            )
+        assert result.exit_code == 1
+        assert "POST /update -> 500" in result.output
+        assert "Not Enough Space" in result.output
+        assert not isinstance(result.exception, TypeError)
+
+    def test_help_names_the_ota_flow_and_the_companion_twin(self, tmp_path):
+        cfg = _cfg(tmp_path)
+        result = CliRunner().invoke(cli, ["--config", str(cfg), "node", "update", "--help"])
+        assert result.exit_code == 0
+        assert "update" in result.output
+        assert "OTA" in result.output
+        assert "nodes update-firmware" in result.output
+
+
+class TestNodeUpdateWorkflow:
+    """Push the image → the node comes back running it: the two-step loop.
+
+    The HTTPUpdateServer flashes and reboots on its own; the follow-up is
+    `node info`, which reads the version the node now reports. The workflow
+    pins that both steps go to the same endpoint set (OTA first, then the
+    status read) — you must NOT touch the node between upload and boot.
+    """
+
+    def test_update_then_info_reports_the_new_firmware(self, tmp_path):
+        from cli_anything.espresense import espresense_cli as cli_mod
+
+        cfg = _cfg(tmp_path)
+        fw = str(tmp_path / "espresense.factory.bin")
+        with open(fw, "wb") as fh:
+            fh.write(b"\xe9" + b"\x00" * 15)
+        mock_node = MagicMock()
+        mock_node.ota_update.return_value = {
+            "status": 200,
+            "body": "OK",
+            "bytes": 16,
+            "filename": "espresense.factory.bin",
+        }
+        mock_node.info.return_value = {
+            "mode": "WiFi",
+            "version": "1.2.3",
+            "room": "Office",
+        }
+        with patch.object(cli_mod, "_node_client", return_value=mock_node):
+            up = CliRunner().invoke(
+                cli, ["--config", str(cfg), "--json", "node", "update", "10.0.0.5", fw]
+            )
+            assert up.exit_code == 0
+            assert json.loads(up.output)["update_started"] is True
+
+            back = CliRunner().invoke(
+                cli, ["--config", str(cfg), "--json", "node", "info", "10.0.0.5"]
+            )
+        assert back.exit_code == 0
+        assert json.loads(back.output)["version"] == "1.2.3"
+        methods = [name for name, _args, _kw in mock_node.mock_calls]
+        assert methods[0] == "ota_update"
+        assert methods[1] == "info"
+
+
 # ── mqtt settings / mqtt get (v0.11.0) ──────────────────────────────────────
 
 SETTING_RECORDS = [

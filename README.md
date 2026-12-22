@@ -48,7 +48,7 @@ overrides also work: `CLI_ESPRESENSE_BASE_URL`, etc.
 | `rooms` | `list / add / delete / rename / rotate / repoint-node / geometry / locate / overlaps / set-points / move / scale / set-color` — edit room polygons + node room references (atomic, supports cycles) and reason about their geometry |
 | `floors` | `list / show / add / rename / retag / set-bounds / fit-bounds / delete` — full floor CRUD in config.yaml |
 | `nodes` | `list / show / add / place / remove-from-config / rename-in-config / set-point / restart / delete / update-firmware / put-settings` — manage nodes from the companion side |
-| `node` | `info / restart / reboot / settings / set / rename / scan-wifi / devices / config-list / config-set / config-delete / calibrate` — direct HTTP to one ESP firmware node, incl. the firmware's device distance calibration flow |
+| `node` | `info / restart / reboot / settings / set / rename / scan-wifi / devices / config-list / config-set / config-delete / calibrate / update` — direct HTTP to one ESP firmware node, incl. the firmware's device distance calibration flow and local OTA firmware upload (`POST /update`) |
 | `devices` | `list / show / set / delete / whereis / occupancy` — tracked devices (phones, tags, beacons), incl. last-known position and live room occupancy; `set` edits the live runtime settings — identity (name, ref-rssi, anchors), the `discovery` toggle and the same per-device location filters as the config side (`--include` / `--exclude` / `--id-prefix-filter`, `--accuracy` / `--distance` clamps > 0), via `PUT /api/device/<id>` with no push and no restart — clearing a filter is durable, so it lives on `devices update-in-config --clear-*` |
 | `devices ...-config` | `list-in-config / show-in-config / add-to-config / update-in-config / remove-from-config` — the durable `devices:` block of config.yaml, incl. the companion's per-device location filters: `--include` / `--exclude` / `--id-prefix-filter` (comma-separated id lists / prefixes), `--accuracy` and `--distance` clamps (metres, > 0), `--discovery/--no-discovery` (HA entity), each filter with a `--clear-*` twin |
 | `calibration` | `get / summary / reset / auto-optimize / compute` — calibration matrix + autocalibration, plus a pure `compute` command turning a measured RSSI at a known distance into the `rssi@1m` value config.yaml wants |
@@ -132,6 +132,26 @@ right: k8s://espresense/companion/config.yaml
 `+` lines are the smoking gun for a push the companion never picked up:
 present on disk, absent from the running view. A clean run prints
 `no differences` and exits 0.
+
+### Local OTA firmware update (`node update`)
+
+`nodes update-firmware <id> <url>` hands the *companion* a URL and relies on
+the companion reaching it. When the firmware image lives on this machine
+instead, `node update` pushes it straight to the node — the same flow as the
+"update" tab in the node's own web UI, a multipart OTA upload to the
+firmware's HTTPUpdateServer (`POST /update`):
+
+```bash
+cli-anything-espresense node update 10.32.101.32 espresense.factory.bin
+# uploaded 1.1 MiB (HTTP 200) — node is flashing + rebooting, back in ~30-60s
+
+cli-anything-espresense node update 10.32.101.32 fw.bin --timeout 600   # big image, slow LAN
+cli-anything-espresense node info 10.32.101.32    # confirm the new version once it's back
+```
+
+On success the node flashes the image and reboots **itself**, so don't
+schedule anything else against the node between the upload and the reboot.
+`--json` reports `{host, file, bytes, status, body, update_started}`.
 
 ### Floor-plan geometry
 
