@@ -326,10 +326,10 @@ class TestSubprocessSecurityAnnotations:
         with patch.object(k8s_backend, "_kubectl", return_value="/bin/kubectl"):
             with patch.object(k8s_backend.subprocess, "run") as mock_run:
                 mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
-                try:
-                    k8s_backend._run(["get", "pods"])
-                except Exception:
-                    pass
+                # No try/except around _run on purpose: with these mocks it
+                # cannot fail, and swallowing (BLE001) would hide a regression —
+                # a post-call bug would otherwise leave this test green.
+                k8s_backend._run(["get", "pods"])
                 call_args = mock_run.call_args[0][0]
                 assert isinstance(call_args, list), (
                     f"subprocess.run must receive a list, got {type(call_args).__name__}"

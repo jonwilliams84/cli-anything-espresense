@@ -155,7 +155,7 @@ def get_path(parsed: Any, path: str, *, reveal: bool = False) -> dict:
     node: Any = parsed
     for part in parts:
         if not isinstance(node, dict) or part not in node:
-            return {"path": path, "found": False, "value": None, "secret": False}
+            return {"path": path, "found": False, "value": None, "secret": False}  # nosec: B105 - bool result flag, not secret material; bandit's dict branch reports any Constant under a password-like key
         node = node[part]
     secret = is_secret(parts[-1]) and node is not None
     value = node if reveal else redact({parts[-1]: node})[parts[-1]]
