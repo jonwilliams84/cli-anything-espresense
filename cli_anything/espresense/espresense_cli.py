@@ -8,6 +8,7 @@ from pathlib import Path
 
 import click
 
+from cli_anything.espresense import __version__
 from cli_anything.espresense.core import (
     calibration as calibration_core,
     config_devices as config_devices_core,
@@ -177,6 +178,14 @@ def _parse_xyz(entry: str, label: str = "corner") -> list[float]:
 
 
 @click.group(context_settings=CONTEXT_SETTINGS, invoke_without_command=True)
+# `__version__` is the single source of truth the release workflow checks
+# against setup.py (release.yml refuses a release unless they agree), so the
+# CLI can never report a version the package does not ship.
+@click.version_option(
+    version=__version__,
+    prog_name="cli-anything-espresense",
+    message="cli-anything-espresense, version %(version)s",
+)
 @click.option(
     "--base-url", default=None, help="Companion HTTP base URL (default http://localhost:8267)"
 )

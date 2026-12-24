@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.21.0] — 2026-12-24
+
+- **New: top-level `--version`.** `cli-anything-espresense --version` prints
+  `cli-anything-espresense, version X` and exits. It reads the package
+  `__version__` — the same single source `.github/workflows/release.yml`
+  checks against `setup.py` before cutting a release — so the CLI can never
+  report a version the package does not ship. Eager like every Click version
+  flag: it short-circuits before the no-subcommand REPL would start, and it
+  shows up in `--help` alongside the other global options.
+
 ## [0.20.0] — 2026-12-22
 
 - **New: `node update` — push firmware straight to a node from this

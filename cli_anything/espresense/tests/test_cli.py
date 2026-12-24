@@ -7,12 +7,14 @@ real command paths via Click's CliRunner with mocked downstream dependencies.
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 from click.testing import CliRunner
 
-from cli_anything.espresense import espresense_cli as cli_mod
+from cli_anything.espresense import __version__, espresense_cli as cli_mod
 from cli_anything.espresense.espresense_cli import cli
 
 
@@ -548,3 +550,23 @@ class TestCliNodesList:
             )
         assert result.exit_code == 0
         assert "fallback" in result.output
+
+
+# ── --version: the top-level flag prints the package __version__, the same
+# single source .github/workflows/release.yml checks against setup.py.
+
+
+class TestVersionOption:
+    def test_version_prints_package_version(self):
+        result = CliRunner().invoke(cli, ["--version"])
+        assert result.exit_code == 0
+        assert result.output.strip() == f"cli-anything-espresense, version {__version__}"
+
+    def test_version_agrees_with_setup_py(self):
+        # release.yml refuses to cut a release unless setup.py and
+        # cli_anything/*/__init__.py declare the same version; pin that
+        # contract locally so a one-sided bump cannot slip through.
+        setup_py = (Path(__file__).resolve().parents[3] / "setup.py").read_text(encoding="utf-8")
+        match = re.search(r'^\s*version\s*=\s*["\']([^"\']+)["\']', setup_py, re.M)
+        assert match is not None, "setup.py declares no version="
+        assert match.group(1) == __version__
