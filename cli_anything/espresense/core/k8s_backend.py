@@ -27,6 +27,13 @@ _VALID_PATH_RE = re.compile(r"^[\w./-]+\Z")
 # bytes, and any characters that could inject additional kubectl flags.
 _VALID_TIMEOUT_RE = re.compile(r"^\d+[smh]?\Z")
 
+# Safe pattern for a kubectl --since value: a Go duration (5m, 1h) or an
+# RFC3339 timestamp (2026-01-01T00:00:00Z).  Both start with a digit and
+# contain only alphanumerics plus date/time punctuation — never spaces,
+# dashes-led tokens, or shell metacharacters, so the value cannot smuggle
+# additional kubectl flags.
+_VALID_SINCE_RE = re.compile(r"^\d[\w:.+-]*\Z")
+
 
 def _check_path(label: str, value: str) -> str:
     if not _VALID_PATH_RE.match(value):
@@ -198,6 +205,55 @@ def write_config(target: K8sTarget, yaml_text: str, *, backup: bool = True) -> N
         stdin=yaml_text,
         check=True,
     )
+
+
+def logs(
+    target: K8sTarget,
+    *,
+    tail: Optional[int] = None,
+    since: Optional[str] = None,
+    previous: bool = False,
+    container: Optional[str] = None,
+) -> str:
+    """Fetch recent logs of the companion deployment (`kubectl logs`).
+
+    The read-side sibling of `restart`: when the companion is unreachable,
+    crash looping, or not picking up nodes/MQTT, this is what to look at.
+    Targets the deployment by name (kubectl resolves it to one pod); on a
+    crash loop, `previous=True` reads the logs of the container instance
+    that died instead of the fresh (empty) one.
+
+    Values are validated before they reach kubectl so none of them can
+    smuggle additional flags into the argv (`tail` is an int; `since` must
+    start with a digit and contain only date/time punctuation).
+    """
+    args = [
+        "-n",
+        target.namespace,
+        "logs",
+        f"deployment/{target.deployment}",
+        "-c",
+        container or target.container,
+    ]
+    if tail is not None:
+        if tail < 1:
+            raise ValueError("--tail must be >= 1 (pass None for the whole log)")
+        args.append(f"--tail={tail}")
+    if since is not None:
+        cleaned = since.strip()
+        if not cleaned:
+            raise ValueError("--since must not be empty")
+        if not _VALID_SINCE_RE.match(cleaned):
+            raise ValueError(
+                f"since contains unsafe characters (got {since!r}). "
+                "Pass a Go duration (5m, 1h) or an RFC3339 timestamp, "
+                "e.g. '2026-01-01T00:00:00Z'."
+            )
+        args.append(f"--since={cleaned}")
+    if previous:
+        args.append("--previous")
+    proc = _run(args, check=True)
+    return proc.stdout or ""
 
 
 def restart(target: K8sTarget) -> None:

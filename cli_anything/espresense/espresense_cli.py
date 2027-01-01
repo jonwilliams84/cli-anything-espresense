@@ -551,8 +551,8 @@ def companion_firmware_types(ctx):
 def companion_pod(ctx):
     """Resolve the companion's running pod name via kubectl.
 
-    Useful for confirming the kubectl target is right before a config-push,
-    and for hand-running `kubectl logs` against the same pod.
+    Useful for confirming the kubectl target is right before a config-push.
+    Recent deployment logs: `companion logs` (the kubectl-read sibling).
     """
     target = make_k8s_target(ctx)
     name = k8s_backend.pod_name(target)
@@ -565,6 +565,66 @@ def companion_pod(ctx):
             "resolved": bool(name),
         },
     )
+
+
+@companion.command("logs")
+@click.option("--tail", default=200, show_default=True, type=int, help="Last N lines")
+@click.option(
+    "--since",
+    default=None,
+    help="Only logs newer than this: a duration (5m, 1h) or an RFC3339 timestamp",
+)
+@click.option(
+    "--previous",
+    is_flag=True,
+    help="Read the PREVIOUS container's logs — what crashed before the restart",
+)
+@click.option(
+    "--full",
+    "full_log",
+    is_flag=True,
+    help="Return the whole log, no --tail limit",
+)
+@click.pass_context
+def companion_logs(ctx, tail, since, previous, full_log):
+    """Recent logs of the companion deployment (kubectl logs).
+
+    The first stop when the companion is unreachable, crash looping, or not
+    picking up nodes/MQTT: same kubectl target as `config push` and
+    `companion restart`, but a read — no state changes. On a crash loop,
+    `--previous` reads the container instance that died instead of the
+    fresh one.
+
+    Example:
+      companion logs --tail 500 --previous
+    """
+    target = make_k8s_target(ctx)
+    try:
+        text = k8s_backend.logs(
+            target,
+            tail=None if full_log else tail,
+            since=since,
+            previous=previous,
+        )
+    except (RuntimeError, ValueError) as exc:
+        _abort(str(exc))
+        return
+    if ctx.obj.get("as_json"):
+        emit(
+            ctx,
+            {
+                "namespace": target.namespace,
+                "deployment": target.deployment,
+                "container": target.container,
+                "tail": None if full_log else tail,
+                "since": since,
+                "previous": previous,
+                "bytes": len(text),
+                "lines": text.splitlines(),
+            },
+        )
+        return
+    click.echo(text.rstrip("\n"))
 
 
 # ── global settings ──────────────────────────────────────────────────────

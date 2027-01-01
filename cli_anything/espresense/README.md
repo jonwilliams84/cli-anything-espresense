@@ -39,6 +39,13 @@ cli-anything-espresense companion info
 cli-anything-espresense companion config-get
 ```
 
+When it misbehaves, read its logs:
+
+```bash
+cli-anything-espresense companion logs --tail 500
+cli-anything-espresense companion logs --tail 200 --previous   # the crashed container
+```
+
 ### List rooms and nodes
 
 ```bash
@@ -470,7 +477,7 @@ don't touch the node between upload and reboot. The companion-side twin,
 
 | Group | Purpose |
 |---|---|
-| `companion api / info / config-get / config-fetch / config-push / restart / stream / locator / firmware-types / pod / settings-keys / settings-get / settings-set` | Talk to the companion service |
+| `companion api / info / config-get / config-fetch / config-push / restart / stream / locator / firmware-types / pod / logs / settings-keys / settings-get / settings-set` | Talk to the companion service — and read its own kubectl-side logs (`--tail`, `--since`, `--previous`, `--full`) when it is unreachable or crash looping |
 | `rooms list / add / delete / rename / rotate / repoint-node` | Edit room polygons + node room references |
 | `rooms geometry / locate / overlaps / set-points / move / scale / set-color` | Measure and reshape room polygons |
 | `floors list / show / add / rename / retag / set-bounds / fit-bounds / delete` | Full floor CRUD in config.yaml |

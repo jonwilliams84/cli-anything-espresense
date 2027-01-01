@@ -1,6 +1,6 @@
 ---
 name: cli-anything-espresense
-description: CLI harness for the ESPresense ecosystem — read/edit/validate the companion's YAML config, rotate or rename rooms, add and reshape room polygons, manage floors and their bounds, place nodes by geometry, curate the tracked-device registry on both the durable config.yaml side and the live runtime side, tune timeouts/locators/optimizers by dotted path, set deployment-wide global settings over REST or MQTT, talk to individual ESP firmware web servers, push MQTT settings, stream live device telemetry, query live presence (last-known position, node-to-device distances, node status, room occupancy), read back retained MQTT broker state, manage the companion's external connectors (Espalexa, ESPHome, the MQTT bridge), and aggregate fleet-level room usage from device history.
+description: CLI harness for the ESPresense ecosystem — read/edit/validate the companion's YAML config, rotate or rename rooms, add and reshape room polygons, manage floors and their bounds, place nodes by geometry, curate the tracked-device registry on both the durable config.yaml side and the live runtime side, tune timeouts/locators/optimizers by dotted path, set deployment-wide global settings over REST or MQTT, talk to individual ESP firmware web servers, push MQTT settings, stream live device telemetry, query live presence (last-known position, node-to-device distances, node status, room occupancy), read back retained MQTT broker state, manage the companion's external connectors (Espalexa, ESPHome, the MQTT bridge), read the companion deployment's own kubectl logs, and aggregate fleet-level room usage from device history.
 ---
 
 # cli-anything-espresense
@@ -61,6 +61,10 @@ per-node ESP32 web UI, and direct MQTT — behind a single Click CLI with full
   one `history trail` per device.
 - Checking node health without scraping raw JSON: uptime, free memory, wifi
   RSSI, firmware version per node (`mqtt telemetry`).
+- Diagnosing a companion that is unreachable or crash looping from the same
+  kubectl target the push side already uses: `companion logs` (`--tail`,
+  `--since`, `--full`) is a pure read, and `companion logs --previous` reads
+  the container instance that died instead of the fresh empty one.
 - Pushing per-node BLE settings (absorption, tx_ref_rssi, …) over MQTT.
 - Verifying a `mqtt set-node` write with the broker alone: `mqtt node-settings`
   reads every retained `<prefix>/rooms/<node>/<key>/set` back in one listen — the
@@ -95,7 +99,7 @@ cli-anything-espresense --base-url http://<companion-ip>:8267 config save
 
 | Group | Examples |
 |---|---|
-| `companion` | `companion info`, `companion config-get`, `companion config-fetch -o cfg.yaml`, `companion config-push cfg.yaml --restart`, `companion restart`, `companion stream --duration 30 --type deviceChanged`, `companion locator`, `companion firmware-types`, `companion pod`, `companion settings-keys`, `companion settings-get --section expiration`, `companion settings-set expiration 300` |
+| `companion` | `companion info`, `companion config-get`, `companion config-fetch -o cfg.yaml`, `companion config-push cfg.yaml --restart`, `companion restart`, `companion stream --duration 30 --type deviceChanged`, `companion locator`, `companion firmware-types`, `companion pod`, `companion logs --tail 500`, `companion logs --previous`, `companion settings-keys`, `companion settings-get --section expiration`, `companion settings-set expiration 300` |
 | `rooms` | `rooms list`, `rooms add gf "Study" --point 5,0 --point 9,0 --point 9,4`, `rooms delete "Study"`, `rooms rename "Spare" "Office" --restart`, `rooms rotate --map "A=B" --map "B=A" --restart`, `rooms repoint-node noah-bedroom "Noah Bedroom"` |
 | `rooms` (geometry) | `rooms geometry`, `rooms locate 5 1`, `rooms overlaps`, `rooms set-points Office --point 0,0 --point 5,0 --point 5,4 --point 0,4`, `rooms move Office 1 -2`, `rooms scale Office 1.1`, `rooms set-color Office '#a3c9f9'` |
 | `floors` | `floors list`, `floors show gf`, `floors add bs --name "Basement" --bounds "0,0,0 6,4,2.4"`, `floors rename bs "Cellar"`, `floors retag bs basement`, `floors set-bounds gf 0,0,0 10,8,2.4`, `floors fit-bounds gf --margin 0.25`, `floors delete bs --force` |

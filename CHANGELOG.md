@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.22.0] — 2027-01-01
+
+- **New: `companion logs` — read the companion deployment's own kubectl
+  logs.** When the companion is unreachable, crash looping, or quietly not
+  picking up nodes/MQTT, there was a hole in the harness's diagnostics: the
+  push side (`companion config-push`, `companion restart`) and the pod
+  resolver (`companion pod`) all worked over kubectl, but actually *reading*
+  what the companion had been saying about itself meant hand-running
+  `kubectl logs` — `companion pod`'s help text even said so. One command
+  closes it:
+  - **`companion logs [--tail N] [--since WHEN] [--previous] [--full]`** —
+    `kubectl logs deployment/<name>` against the same validated `-n/-c`
+    target the push side uses, so one connection profile drives it. A pure
+    read: no state changes, hence no `--restart` and no `--file` apply.
+    - `--tail N` (default 200) with `--full` lifting the limit;
+    - `--since` takes a Go duration (`5m`, `1h`) or an RFC3339 timestamp;
+    - `--previous` reads the container instance that *died* during a crash
+      loop instead of the fresh empty one;
+    - human output is the raw log text (pipe/grep-friendly); `--json`
+      emits a structured snapshot (`namespace`, `deployment`, `container`,
+      `tail`, `since`, `previous`, `bytes`, `lines`).
+- Core: new `core/k8s_backend.logs()` with the backend's hardening rules
+  carried over — `--tail` is a validated int (>= 1) and `--since` must
+  start with a digit and contain only date/time punctuation
+  (`_VALID_SINCE_RE`), so neither flag value can smuggle extra kubectl
+  arguments into the argv. A kubectl failure or a missing `kubectl`
+  surfaces as a clean `error:` exit 1, and a bad `--tail`/`--since` raises
+  `ValueError` before kubectl is ever invoked.
+- `companion pod`'s help now points at `companion logs` instead of the old
+  hand-rolled `kubectl logs` instructions.
+- Tests: `test_core.py::TestK8sLogsBackend` (argv construction, validation,
+  stdout-only result, failure surface) and
+  `test_full_e2e.py::TestCompanionLogsE2E` / `::TestCompanionLogsWorkflow`
+  (JSON shape, flag forwarding, clean aborts, and the pod→logs/restart→logs
+  workflows). 1906 → 1937 tests; docs (README ×2, SKILL.md ×2, TEST.md,
+  CLAUDE.md) updated.
+
 ## [0.21.0] — 2026-12-24
 
 - **New: top-level `--version`.** `cli-anything-espresense --version` prints

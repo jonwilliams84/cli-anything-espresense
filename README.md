@@ -23,9 +23,9 @@ cli-anything-espresense --help
 ```
 
 External deps:
-- `kubectl` (for `companion config-push` / `companion restart` against a
-  Kubernetes-deployed companion). The MQTT-only and per-node HTTP commands
-  work without it.
+- `kubectl` (for `companion config-push` / `companion restart` /
+  `companion logs` against a Kubernetes-deployed companion). The MQTT-only
+  and per-node HTTP commands work without it.
 - MQTT broker the nodes already publish to (for `mqtt` subcommands).
 
 ## First-time setup
@@ -44,7 +44,7 @@ overrides also work: `CLI_ESPRESENSE_BASE_URL`, etc.
 
 | Group | Purpose |
 |---|---|
-| `companion` | `api / info / config-get / config-fetch / config-push / restart / stream / locator / firmware-types / pod / settings-keys / settings-get / settings-set` — talk to the companion service |
+| `companion` | `api / info / config-get / config-fetch / config-push / restart / stream / locator / firmware-types / pod / logs / settings-keys / settings-get / settings-set` — talk to the companion service, and read its own kubectl-side logs (`--tail` / `--since` / `--previous` / `--full`) when it is unreachable or crash looping |
 | `rooms` | `list / add / delete / rename / rotate / repoint-node / geometry / locate / overlaps / set-points / move / scale / set-color` — edit room polygons + node room references (atomic, supports cycles) and reason about their geometry |
 | `floors` | `list / show / add / rename / retag / set-bounds / fit-bounds / delete` — full floor CRUD in config.yaml |
 | `nodes` | `list / show / add / place / remove-from-config / rename-in-config / set-point / restart / delete / update-firmware / put-settings` — manage nodes from the companion side |
@@ -427,6 +427,11 @@ cli-anything-espresense mqtt topics --duration 5
 
 # Live device-position stream
 cli-anything-espresense companion stream --duration 30 --type deviceChanged
+
+# Companion misbehaving? Read its deployment logs (same kubectl target as
+# config-push / companion restart, but a read) — --previous after a crash loop
+cli-anything-espresense companion logs --tail 500
+cli-anything-espresense companion logs --tail 200 --previous
 
 # Room usage across the whole household (folds every tracked device's history)
 cli-anything-espresense history heatmap
