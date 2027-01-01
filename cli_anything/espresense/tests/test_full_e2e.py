@@ -16,6 +16,7 @@ from click.testing import CliRunner
 
 from cli_anything.espresense.core import mqtt as mqtt_core
 from cli_anything.espresense.espresense_cli import cli
+from cli_anything.espresense import espresense_cli as cli_mod_k8s
 from cli_anything.espresense.utils import yaml_io
 
 # ── shared helpers ───────────────────────────────────────────────────────────
@@ -3457,3 +3458,162 @@ class TestConnectorsWorkflow:
         # and the human table agrees with the JSON
         listing = self._invoke(tmp_path, "connectors", "list", client=client)
         assert "esphome" in listing.output
+
+
+# ── companion deployment logs (`companion logs`) ─────────────────────────────
+
+
+class TestCompanionLogsE2E:
+    """`companion logs` — kubectl logs against the same target the harness
+    already manages (config-push / restart), now a read."""
+
+    LOG_TEXT = (
+        "info: Microsoft.Hosting.Lifetime: Now listening on: http://[::]:8267\n"
+        "warn: EspHome.MqttClient: MQTT reconnect attempt 3\n"
+    )
+
+    def _invoke(self, tmp_path, *args):
+        cfg = _cfg(tmp_path)
+        with patch(
+            "cli_anything.espresense.core.k8s_backend.logs",
+            return_value=self.LOG_TEXT,
+        ) as mock:
+            result = CliRunner().invoke(cli, ["--config", str(cfg), *args])
+        return result, mock
+
+    def test_help(self):
+        res = CliRunner().invoke(cli, ["companion", "logs", "--help"])
+        assert res.exit_code == 0
+        assert "--previous" in res.output
+        assert "--since" in res.output
+
+    def test_human_output_is_the_raw_log_text(self, tmp_path):
+        result, _ = self._invoke(tmp_path, "companion", "logs")
+        assert result.exit_code == 0
+        assert "listening on" in result.output
+
+    def test_json_snapshot_shape(self, tmp_path):
+        result, _ = self._invoke(tmp_path, "--json", "companion", "logs")
+        assert result.exit_code == 0
+        out = json.loads(result.output)
+        assert out["namespace"] == "espresense"
+        assert out["deployment"] == "espresense-companion"
+        assert out["container"] == "espresense-companion"
+        assert out["tail"] == 200
+        assert out["since"] is None
+        assert out["previous"] is False
+        assert out["bytes"] == len(self.LOG_TEXT)
+        assert out["lines"] == self.LOG_TEXT.splitlines()
+
+    def test_flags_are_forwarded_to_the_backend(self, tmp_path):
+        result, mock = self._invoke(
+            tmp_path,
+            "--json",
+            "companion",
+            "logs",
+            "--tail",
+            "50",
+            "--since",
+            "1h",
+            "--previous",
+        )
+        assert result.exit_code == 0
+        kwargs = mock.call_args[1]
+        assert kwargs["tail"] == 50
+        assert kwargs["since"] == "1h"
+        assert kwargs["previous"] is True
+
+    def test_full_flag_lifts_the_tail_limit(self, tmp_path):
+        result, mock = self._invoke(tmp_path, "--json", "companion", "logs", "--full")
+        assert result.exit_code == 0
+        assert json.loads(result.output)["tail"] is None
+        assert mock.call_args[1]["tail"] is None
+
+    def test_backend_error_aborts_cleanly(self, tmp_path):
+        cfg = _cfg(tmp_path)
+        with patch(
+            "cli_anything.espresense.core.k8s_backend.logs",
+            side_effect=RuntimeError(
+                "kubectl logs deployment/espresense-companion failed (exit 1)"
+            ),
+        ):
+            result = CliRunner().invoke(cli, ["--config", str(cfg), "companion", "logs"])
+        assert result.exit_code == 1
+        assert "error:" in result.output
+        assert "failed" in result.output
+
+    def test_kubectl_missing_aborts_cleanly(self, tmp_path):
+        cfg = _cfg(tmp_path)
+        with patch(
+            "cli_anything.espresense.core.k8s_backend.logs",
+            side_effect=RuntimeError("kubectl not found on PATH"),
+        ):
+            result = CliRunner().invoke(cli, ["--config", str(cfg), "companion", "logs"])
+        assert result.exit_code == 1
+        assert "kubectl not found" in result.output
+
+    def test_invalid_since_is_a_cli_error_not_a_traceback(self, tmp_path):
+        """A core ValueError (bad --since) must abort cleanly, not traceback."""
+        cfg = _cfg(tmp_path)
+        with patch(
+            "cli_anything.espresense.core.k8s_backend.logs",
+            side_effect=ValueError("since contains unsafe characters"),
+        ):
+            result = CliRunner().invoke(
+                cli, ["--config", str(cfg), "companion", "logs", "--since", "a b"]
+            )
+        assert result.exit_code == 1
+        assert "error:" in result.output
+        assert "unsafe characters" in result.output
+
+
+class TestCompanionLogsWorkflow:
+    """The diagnostics workflow: confirm the target, read its logs, restart."""
+
+    def test_pod_and_logs_target_the_same_deployment(self, tmp_path):
+        cfg = _cfg(tmp_path)
+        with patch.object(
+            cli_mod_k8s.k8s_backend,
+            "pod_name",
+            return_value="espresense-abc",
+        ) as pod:
+            res_pod = CliRunner().invoke(cli, ["--config", str(cfg), "--json", "companion", "pod"])
+        with patch(
+            "cli_anything.espresense.core.k8s_backend.logs",
+            return_value="ok\n",
+        ) as logs_mock:
+            res_logs = CliRunner().invoke(
+                cli, ["--config", str(cfg), "--json", "companion", "logs"]
+            )
+        assert res_pod.exit_code == 0
+        assert res_logs.exit_code == 0
+        pod_out = json.loads(res_pod.output)
+        logs_out = json.loads(res_logs.output)
+        # one deployment, from the pod resolution to the log read
+        assert pod_out["deployment"] == logs_out["deployment"] == "espresense-companion"
+        assert pod_out["namespace"] == logs_out["namespace"] == "espresense"
+        assert pod_out["pod"] == "espresense-abc"
+        logs_mock.assert_called_once()
+
+    def test_restart_then_logs_reports_the_post_restart_tail(self, tmp_path):
+        """Restart is the write side; logs is how you confirm it settled."""
+        cfg = _cfg(tmp_path)
+        with patch("cli_anything.espresense.core.k8s_backend.restart") as rst:
+            with patch(
+                "cli_anything.espresense.core.k8s_backend.rollout_status",
+                return_value="deployment 'espresense-companion' successfully rolled out",
+            ):
+                res = CliRunner().invoke(
+                    cli, ["--config", str(cfg), "--json", "companion", "restart"]
+                )
+        assert res.exit_code == 0
+        assert json.loads(res.output)["restarted"] is True
+        rst.assert_called_once()
+
+        with patch(
+            "cli_anything.espresense.core.k8s_backend.logs",
+            return_value="info: startup complete\n",
+        ) as logs_mock:
+            res2 = CliRunner().invoke(cli, ["--config", str(cfg), "--json", "companion", "logs"])
+        assert "startup complete" in json.loads(res2.output)["lines"][0]
+        logs_mock.assert_called_once()

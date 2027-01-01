@@ -20,6 +20,7 @@ from cli_anything.espresense.core import (
     devices,
     global_settings as global_settings_core,
     history as history_core,
+    k8s_backend,
     mqtt as mqtt_core,
     nodes as nodes_core,
     settings as settings_core,
@@ -3051,3 +3052,106 @@ class TestUpdateConnector:
         client = self._client()
         out = connectors_core.update_connector(client, "mqtt", patch={"enabled": False})
         assert out["applied"]["enabled"] is False
+
+
+# ── companion deployment logs (k8s_backend.logs) ────────────────────────────
+
+
+class TestK8sLogsBackend:
+    """`companion logs` — kubectl logs against the deployment, safely."""
+
+    TARGET = k8s_backend.K8sTarget()
+
+    @pytest.fixture()
+    def run_mock(self):
+        """Patch the kubectl runner and hand back a mock returning one log line."""
+        with patch.object(k8s_backend, "_run") as mock:
+            mock.return_value = MagicMock(returncode=0, stdout="log line 1\n", stderr="")
+            yield mock
+
+    def _argv(self, run_mock):
+        return run_mock.call_args[0][0]
+
+    def test_default_call_targets_the_deployment_and_container(self, run_mock):
+        out = k8s_backend.logs(self.TARGET, tail=200)
+        assert out == "log line 1\n"
+        argv = self._argv(run_mock)
+        assert argv[:3] == ["-n", "espresense", "logs"]
+        assert argv[3] == "deployment/espresense-companion"
+        assert argv[4:6] == ["-c", "espresense-companion"]
+        assert argv[6] == "--tail=200"
+        assert "--previous" not in argv
+
+    def test_since_is_forwarded_as_one_attached_flag(self, run_mock):
+        k8s_backend.logs(self.TARGET, since="1h")
+        argv = self._argv(run_mock)
+        assert "--since=1h" in argv
+        assert not any(a.startswith("--tail") for a in argv)  # no tail -> no --tail
+
+    def test_previous_reads_the_crashed_container(self, run_mock):
+        k8s_backend.logs(self.TARGET, tail=100, previous=True)
+        assert "--previous" in self._argv(run_mock)
+
+    def test_container_override_replaces_the_default(self, run_mock):
+        other = k8s_backend.K8sTarget(container="other")
+        k8s_backend.logs(other, tail=1)
+        argv = self._argv(run_mock)
+        assert argv[argv.index("-c") + 1] == "other"
+
+    def test_tail_none_fetches_the_whole_log(self, run_mock):
+        k8s_backend.logs(self.TARGET)
+        argv = self._argv(run_mock)
+        assert not any(a.startswith("--tail") for a in argv)
+
+    def test_stdout_only_stderr_never_leaks_into_the_log_text(self):
+        mock_run = MagicMock(returncode=0, stdout="line", stderr="warning on stderr")
+        with patch.object(k8s_backend, "_run", return_value=mock_run):
+            assert k8s_backend.logs(self.TARGET) == "line"
+
+    def test_tail_must_be_positive(self):
+        with patch.object(k8s_backend, "_run") as mock_run:
+            for bad in (0, -5):
+                with pytest.raises(ValueError, match="--tail must be >= 1"):
+                    k8s_backend.logs(self.TARGET, tail=bad)
+        mock_run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "since",
+        [
+            "5m",  # duration — fine
+            "1h",  # duration — fine
+            "2026-01-01T00:00:00Z",  # RFC3339 — fine
+        ],
+    )
+    def test_since_accepts_durations_and_rfc3339(self, run_mock, since):
+        k8s_backend.logs(self.TARGET, since=since)
+        assert f"--since={since}" in self._argv(run_mock)
+
+    @pytest.mark.parametrize(
+        "since",
+        [
+            "",  # empty
+            " ",  # whitespace only
+            "\0",  # null byte
+            "rm -rf /;x",  # shell metacharacters
+            "-extra-flag",  # leading dash would look like another kubectl flag
+            "a b",  # spaces
+            "abc\n-1",  # newline / additional flag
+        ],
+    )
+    def test_since_rejects_unsafe_values_before_kubectl(self, run_mock, since):
+        with pytest.raises(ValueError):
+            k8s_backend.logs(self.TARGET, since=since)
+        run_mock.assert_not_called()
+
+    def test_since_is_stripped_before_validation(self, run_mock):
+        k8s_backend.logs(self.TARGET, since="  5m  ")
+        assert "--since=5m" in self._argv(run_mock)
+
+    def test_kubectl_failure_raises_runtime_error(self):
+        """`_run(check=True)` must surface a non-zero kubectl exit."""
+        fail = MagicMock(returncode=1, stdout="", stderr="connection refused")
+        with patch.object(k8s_backend, "_kubectl", return_value="/bin/kubectl"):
+            with patch.object(k8s_backend.subprocess, "run", return_value=fail):
+                with pytest.raises(RuntimeError, match="failed"):
+                    k8s_backend.logs(self.TARGET, tail=10)
